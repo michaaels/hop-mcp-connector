@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.7.0 - 2026-12-26
 
 - Configure Hop servers, pipeline and workflow run configurations, execution information locations, data profiles and database connections with `hop_metadata_schema` and `hop_mutate_metadata`, behind the new `--allow-metadata-mutation` option. Changes keep the preview, SHA-256, protected backup, native reload and rollback guarantees. Passwords are accepted only as variables, and values that reach a JDBC URL cannot carry options.
 - Run pipelines and workflows on a Hop server with a Remote run configuration, behind the new `--allow-remote-execution` option. `hop_resolve_configuration` says what is missing before a run. The result links to the audit record on the server, timeouts and stops reach the server, and short network cuts do not lose the run. With `--allow-metadata-mutation`, the audit location can be written on the server too.

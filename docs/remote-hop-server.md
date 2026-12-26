@@ -1,6 +1,6 @@
 # Ejecutar en un Hop Server remoto
 
-Función en desarrollo para Apache Hop **2.20.x** y Java **21**. La versión 2.6.1 del conector no la incluye.
+Desde la versión **2.7.0**, para Apache Hop **2.20.x** y Java **21**.
 
 El agente configura desde tu PC un Hop Server de otro equipo, lanza allí tus flujos y lee su auditoría y su log para encontrar y corregir los fallos. También crea, prueba y corrige conexiones a bases de datos. Todo usa metadatos y servicios propios de Apache Hop.
 
