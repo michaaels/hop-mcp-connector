@@ -1,6 +1,6 @@
 # MCP Connector for Apache Hop 2.6.1
 
-Apache Hop 2.20.x · Java 21 · MCP Java SDK 2.2.0 · MCP protocol 2025-11-25
+Apache Hop 2.20.x · Java 21 · MCP Java SDK 2.2.1 · MCP protocol 2025-11-25
 
 ## Security fix
 
