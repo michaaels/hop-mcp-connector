@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- List the connector when you search Hop's Marketplace: the repository definition now sets `browse: true`. Before, a search found nothing and it could only be installed by its full coordinate. If you had added the repository, import `marketplace/hop-marketplace-repo.yaml` again.
+
 ## 2.7.0 - 2026-12-26
 
 - Configure Hop servers, pipeline and workflow run configurations, execution information locations, data profiles and database connections with `hop_metadata_schema` and `hop_mutate_metadata`, behind the new `--allow-metadata-mutation` option. Changes keep the preview, SHA-256, protected backup, native reload and rollback guarantees. Passwords are accepted only as variables, and values that reach a JDBC URL cannot carry options.

@@ -5,7 +5,7 @@ name: MCP Connector for Apache Hop Community Repository
 url: https://github.com/michaaels/hop-mcp-connector/releases/download/
 primary: false
 enabled: true
-browse: false
+browse: true
 includeSnapshots: false
 catalogUrl: https://raw.githubusercontent.com/michaaels/hop-mcp-connector/main/marketplace/catalog.yaml
 urlTemplate: https://github.com/michaaels/hop-mcp-connector/releases/download/v${version}/${artifactId}-${version}.zip
