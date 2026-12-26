@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Configure Hop servers, pipeline and workflow run configurations, execution information locations, data profiles and database connections with `hop_metadata_schema` and `hop_mutate_metadata`, behind the new `--allow-metadata-mutation` option. Changes keep the preview, SHA-256, protected backup, native reload and rollback guarantees. Passwords are accepted only as variables, and values that reach a JDBC URL cannot carry options.
+- Run pipelines and workflows on a Hop server with a Remote run configuration, behind the new `--allow-remote-execution` option. `hop_resolve_configuration` says what is missing before a run. The result links to the audit record on the server, timeouts and stops reach the server, and short network cuts do not lose the run. With `--allow-metadata-mutation`, the audit location can be written on the server too.
+- Read the stored log of an execution, local or from a Hop server, with `hop_execution_log`. Accept `log_level` in `hop_execute` and `hop_start_execution`. Report stopped runs, their host and their server ID in the execution history.
+- Test Hop servers and audit locations with `hop_test_connection`, and say what to change when a test fails, including common database errors. Name the variables without a value instead of contacting anything.
+- Read the sample rows of audits kept in a folder or on a Hop server with `hop_data_profile`; only the caching locations worked before. Report apart what Hop's data profiling sampler measured, which was mixed with the rows, and list the fields that the transform has.
+- Fix `hop_environment_diff`, which failed whenever the two definitions used different metadata objects.
+- Correct the Linux command in the README: Hop 2.20 installs `hop`, not `hop.sh`.
+
 ## 2.6.1 - 2026-12-26
 
 - Security: require `--allow-execution` as well as `--allow-deep-check` for `hop_deep_check`, and stop advertising it as read-only. Hop's native check runs JavaScript start scripts and User Defined Java Class methods, also in nested pipelines, so versions up to 2.6.0 let a client run code from a definition with `--allow-deep-check` alone. `hop_test_connection` and `hop_schema_compare` still need only `--allow-deep-check`. Clients that use `hop_deep_check` must now start the server with both options.

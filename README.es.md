@@ -29,7 +29,11 @@ crear pipelines y workflows, y trabajar en el editor que ya conoces.
 - **Trabajar a la vista.** Abrir los cambios en Hop y seguir su construcción
   guiada, con pausa, velocidad ajustable y aplicación instantánea.
 - **Revisar y diagnosticar.** Validar la estructura y, con los permisos
-  correspondientes, ejecutar flujos locales y consultar estados y logs.
+  correspondientes, ejecutar flujos y consultar su estado, auditoría y logs.
+- **Usar un Hop Server remoto.** Configurar desde tu PC el servidor, sus
+  ejecuciones y su auditoría, lanzar allí los flujos y saber qué falló.
+- **Conectar bases de datos.** Crear, probar y corregir conexiones. Las
+  contraseñas se quedan en variables de Hop.
 - **Revisar antes de guardar.** Previsualizar cambios y disponer de copias
   protegidas y rollback para las modificaciones aplicadas.
 
@@ -60,6 +64,9 @@ la ejecución de ETL y las comprobaciones profundas.
 
 > Conéctate a mi ventana de Hop Web con el enlace que copié desde Connect Agent.
 
+> Configura el Hop Server de mi mini laptop, ejecuta allí este workflow
+> y dime qué falló.
+
 Las funciones disponibles dependen de los plugins instalados en Hop,
 las propiedades que exponen y los permisos habilitados.
 
@@ -86,7 +93,7 @@ Para permitir crear y modificar sus flujos:
 hop mcp --root /ruta/al/proyecto --allow-mutation
 ```
 
-En Windows utiliza `C:\hop\hop.bat`; en Linux, `/opt/hop/hop.sh`.
+En Windows utiliza `C:\hop\hop.bat`; en Linux, `/opt/hop/hop`.
 El cliente debe iniciar el proceso y comunicarse por STDIO.
 
 <details>
@@ -124,7 +131,9 @@ El MCP local comienza en modo de consulta. Habilita solo lo que necesites:
 | --- | --- |
 | `--allow-mutation` | Crear y editar pipelines y workflows. |
 | `--allow-execution` | Ejecutar flujos y consultar su ejecución. |
-| `--allow-deep-check` | Probar conexiones y comparar esquemas de tablas, que contactan sistemas externos. Con `--allow-execution`, también la comprobación nativa profunda de Hop, que puede ejecutar código de la definición. |
+| `--allow-deep-check` | Probar bases de datos, servidores Hop y auditorías, y comparar esquemas de tablas, que contactan sistemas externos. Con `--allow-execution`, también la comprobación nativa profunda de Hop, que puede ejecutar código de la definición. |
+| `--allow-metadata-mutation` | Crear y cambiar servidores Hop, configuraciones de ejecución, ubicaciones de auditoría, perfiles de datos y conexiones a bases de datos. |
+| `--allow-remote-execution` | Usar los Hop Server del proyecto: con `--allow-execution`, ejecutar allí; con `--allow-metadata-mutation`, configurar su auditoría. |
 
 Los cambios usan los objetos nativos de Hop, con vista previa, comprobación
 de versión del archivo, recarga y rollback. Live Sync protege las pestañas
@@ -134,6 +143,7 @@ ocultan valores sensibles reconocidos.
 ## Documentación
 
 [Referencia técnica y herramientas](docs/reference.md)
+· [Hop Server remoto](docs/remote-hop-server.md)
 · [Live Sync y su indicador](docs/live-sync-indicator.md)
 · [Sesiones Web](docs/web-agent-sessions.md)
 · [Cobertura de Hop 2.20 y límites](docs/hop-2.20-coverage-2026-11-13.md)
