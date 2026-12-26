@@ -12,13 +12,18 @@ import java.util.Map;
 import java.util.Set;
 import org.apache.hop.core.logging.HopLogStore;
 import org.apache.hop.core.logging.HopLoggingEvent;
+import org.apache.hop.core.logging.LogLevel;
 import org.apache.hop.core.variables.IVariables;
 import org.apache.hop.metadata.api.IHopMetadataProvider;
 
 final class HopMcpService implements AutoCloseable {
+  // Rowlevel would put the rows of the data in the log.
+  static final List<String> LOG_LEVELS = List.of("error", "minimal", "basic", "detailed", "debug");
+
   private final ProjectFiles files;
   private final IVariables variables;
   private final IHopMetadataProvider metadataProvider;
+  private final HopMcpPermissions permissions;
   private final boolean allowDeepCheck;
   private final boolean allowExecution;
   private final boolean allowMutation;
@@ -38,6 +43,8 @@ final class HopMcpService implements AutoCloseable {
   private final HopComponentAuthoring componentAuthoring;
   private final HopDefinitionMutator definitionMutator;
   private final HopCorrectionPlanManager correctionPlans;
+  private final HopMetadataAuthoring metadataAuthoring;
+  private final HopMetadataMutator metadataMutator;
   private final HopSemanticEventSink semanticEventSink;
   private String webPresentationDefault;
   private String webProjectName;
@@ -93,13 +100,31 @@ final class HopMcpService implements AutoCloseable {
       boolean allowWebApi,
       HopWebClient webClient,
       HopSemanticEventSink semanticEventSink) {
+    this(
+        files,
+        variables,
+        metadataProvider,
+        new HopMcpPermissions(
+            allowDeepCheck, allowExecution, allowMutation, allowWebApi, false, false),
+        webClient,
+        semanticEventSink);
+  }
+
+  HopMcpService(
+      ProjectFiles files,
+      IVariables variables,
+      IHopMetadataProvider metadataProvider,
+      HopMcpPermissions permissions,
+      HopWebClient webClient,
+      HopSemanticEventSink semanticEventSink) {
     this.files = files;
     this.variables = variables;
     this.metadataProvider = metadataProvider;
-    this.allowDeepCheck = allowDeepCheck;
-    this.allowExecution = allowExecution;
-    this.allowMutation = allowMutation;
-    this.allowWebApi = allowWebApi;
+    this.permissions = permissions;
+    this.allowDeepCheck = permissions.deepCheck();
+    this.allowExecution = permissions.execution();
+    this.allowMutation = permissions.mutation();
+    this.allowWebApi = permissions.webApi();
     this.webClient = webClient;
     this.definitionIndex = new HopProjectDefinitionIndex(files, metadataProvider, variables);
     this.metadata = new HopMetadataService(files, metadataProvider, definitionIndex);
@@ -117,13 +142,18 @@ final class HopMcpService implements AutoCloseable {
     this.componentAuthoring = new HopComponentAuthoring(metadataProvider);
     this.semanticEventSink =
         semanticEventSink == null ? HopSemanticEventSink.NONE : semanticEventSink;
+    HopFileTransactions transactions = new HopFileTransactions(files);
     this.definitionMutator =
         new HopDefinitionMutator(
             files,
             variables,
             metadataProvider,
             this.semanticEventSink,
-            this.definitionIndex::invalidate);
+            this.definitionIndex::invalidate,
+            transactions);
+    this.metadataAuthoring = new HopMetadataAuthoring(files, variables, metadataProvider);
+    this.metadataMutator =
+        new HopMetadataMutator(files, variables, metadataProvider, metadataAuthoring, transactions);
     this.correctionPlans = new HopCorrectionPlanManager(definitionMutator, this.semanticEventSink);
   }
 
@@ -163,11 +193,13 @@ final class HopMcpService implements AutoCloseable {
     result.put("transport", transport);
     result.put("presentation_default", presentationDefault());
     if (webProjectName != null) result.put("project_name", webProjectName);
-    result.put("read_only", !(allowMutation || allowExecution || allowDeepCheck || allowWebApi));
+    result.put("read_only", permissions.readOnly());
     result.put("definition_write_enabled", allowMutation);
     result.put("allow_deep_check", allowDeepCheck);
     result.put("allow_execution", allowExecution);
     result.put("allow_mutation", allowMutation);
+    result.put("allow_metadata_mutation", permissions.metadataMutation());
+    result.put("allow_remote_execution", permissions.remoteExecution());
     result.put("allow_web_api", allowWebApi);
     result.put("web_api_configured", webClient != null);
     result.put("web_api_base", webClient == null ? "" : webClient.baseUrl());
@@ -187,6 +219,7 @@ final class HopMcpService implements AutoCloseable {
           "hop_execution_status",
           "hop_execution_history",
           "hop_execution_detail",
+          "hop_execution_log",
           "hop_execution_children",
           "hop_execution_metrics",
           "hop_diagnose_execution",
@@ -199,9 +232,10 @@ final class HopMcpService implements AutoCloseable {
           "hop_prepare_correction_plan",
           "hop_apply_correction_plan",
           "hop_correction_plan_status",
-          "hop_mutate_definition",
-          "hop_rollback_mutation" ->
+          "hop_mutate_definition" ->
           allowMutation;
+      case "hop_metadata_schema", "hop_mutate_metadata" -> permissions.metadataMutation();
+      case "hop_rollback_mutation" -> allowMutation || permissions.metadataMutation();
       case "hop_web_request" -> allowWebApi;
       default -> true;
     };
@@ -243,10 +277,7 @@ final class HopMcpService implements AutoCloseable {
 
   Map<String, Object> testConnection(String type, String name, int timeoutSeconds)
       throws Exception {
-    if (type != null && !type.isBlank() && !"rdbms".equalsIgnoreCase(type)) {
-      throw new IllegalArgumentException("Only rdbms connection testing is supported");
-    }
-    return connections.testConnection(name, timeoutSeconds);
+    return connections.testConnection(type, name, timeoutSeconds);
   }
 
   Map<String, Object> schemaCompare(
@@ -550,31 +581,66 @@ final class HopMcpService implements AutoCloseable {
   Map<String, Object> execute(
       String path, String runConfiguration, Map<String, String> parameters, int timeoutSeconds)
       throws Exception {
+    return execute(path, runConfiguration, parameters, timeoutSeconds, null);
+  }
+
+  Map<String, Object> execute(
+      String path,
+      String runConfiguration,
+      Map<String, String> parameters,
+      int timeoutSeconds,
+      String logLevel)
+      throws Exception {
     requireExecution();
     Map<String, Object> result =
-        HopNative.execute(
-            resolveDefinition(path),
-            variables,
-            metadataProvider,
-            runConfiguration,
-            parameters,
-            timeoutSeconds);
+        HopNative.execute(run(path, runConfiguration, parameters, timeoutSeconds, logLevel));
     result.put("path", path);
     return result;
+  }
+
+  private HopRunRequest run(
+      String path,
+      String runConfiguration,
+      Map<String, String> parameters,
+      int timeoutSeconds,
+      String logLevel)
+      throws Exception {
+    return new HopRunRequest(
+        resolveDefinition(path),
+        variables,
+        metadataProvider,
+        runConfiguration,
+        parameters,
+        timeoutSeconds,
+        logLevel(logLevel),
+        permissions.remoteExecution(),
+        executionRepository::findByServerObjectId);
+  }
+
+  private static LogLevel logLevel(String requested) {
+    if (requested == null || requested.isBlank()) return null;
+    if (!LOG_LEVELS.contains(requested)) {
+      throw new IllegalArgumentException("log_level must be one of " + LOG_LEVELS);
+    }
+    return LogLevel.valueOf(requested.toUpperCase(Locale.ROOT));
   }
 
   Map<String, Object> startExecution(
       String path, String runConfiguration, Map<String, String> parameters, int timeoutSeconds)
       throws Exception {
+    return startExecution(path, runConfiguration, parameters, timeoutSeconds, null);
+  }
+
+  Map<String, Object> startExecution(
+      String path,
+      String runConfiguration,
+      Map<String, String> parameters,
+      int timeoutSeconds,
+      String logLevel)
+      throws Exception {
     requireExecution();
     Map<String, Object> result =
-        executionManager.start(
-            resolveDefinition(path),
-            variables,
-            metadataProvider,
-            runConfiguration,
-            parameters,
-            timeoutSeconds);
+        executionManager.start(run(path, runConfiguration, parameters, timeoutSeconds, logLevel));
     result.put("path", path);
     return result;
   }
@@ -603,6 +669,12 @@ final class HopMcpService implements AutoCloseable {
   Map<String, Object> executionDetail(String location, String executionId) throws Exception {
     requireExecution();
     return executionRepository.detail(location, executionId);
+  }
+
+  Map<String, Object> executionLog(String location, String executionId, Long offset, int maxBytes)
+      throws Exception {
+    requireExecution();
+    return executionRepository.log(location, executionId, offset, maxBytes);
   }
 
   Map<String, Object> executionChildren(
@@ -764,10 +836,48 @@ final class HopMcpService implements AutoCloseable {
     return correctionPlans.status(planId, cancel);
   }
 
+  Map<String, Object> metadataSchema(String type, String pluginId) throws Exception {
+    requireMetadataMutation();
+    return metadataAuthoring.schema(type, pluginId);
+  }
+
+  Map<String, Object> mutateMetadata(
+      String type,
+      String name,
+      Map<String, Object> object,
+      String expectedSha256,
+      boolean apply,
+      String server)
+      throws Exception {
+    requireMetadataMutation();
+    if (server == null || server.isBlank()) {
+      return metadataMutator.mutate(type, name, object, expectedSha256, apply);
+    }
+    if (!permissions.remoteExecution()) {
+      throw McpException.authorization(
+          "REMOTE_EXECUTION_DISABLED",
+          "Use of Hop servers is disabled. Restart with --allow-remote-execution to allow it.");
+    }
+    return metadataMutator.mutateOnServer(server, type, name, object, expectedSha256, apply);
+  }
+
+  boolean usesHopServers() {
+    return permissions.remoteExecution();
+  }
+
   Map<String, Object> rollbackMutation(String transactionId, String expectedSha256)
       throws Exception {
+    if (permissions.metadataMutation() && metadataMutator.holds(transactionId)) {
+      return metadataMutator.rollback(transactionId, expectedSha256);
+    }
     requireMutation();
     return definitionMutator.rollback(transactionId, expectedSha256);
+  }
+
+  private void requireMetadataMutation() {
+    if (!permissions.metadataMutation())
+      throw new SecurityException(
+          "Metadata changes disabled. Restart with --allow-metadata-mutation.");
   }
 
   private void requireMutation() {

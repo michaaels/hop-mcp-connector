@@ -65,6 +65,18 @@ public class HopMcpCommand implements Runnable, IHopCommand, IHasHopMetadataProv
   private boolean allowMutation;
 
   @CommandLine.Option(
+      names = {"--allow-metadata-mutation"},
+      description =
+          "Enable changes to servers, run configurations, audit locations, data profiles and database connections. A client can point them at any host, so with a check or a run it can send the project's credentials there.")
+  private boolean allowMetadataMutation;
+
+  @CommandLine.Option(
+      names = {"--allow-remote-execution"},
+      description =
+          "Enable the Hop servers of the project: with --allow-execution, run there; with --allow-metadata-mutation, set up their audit.")
+  private boolean allowRemoteExecution;
+
+  @CommandLine.Option(
       names = {"--allow-web-api"},
       description = "Enable read-only Hop status, pipelineStatus and workflowStatus requests.")
   private boolean allowWebApi;
@@ -119,6 +131,8 @@ public class HopMcpCommand implements Runnable, IHopCommand, IHasHopMetadataProv
             || allowDeepCheck
             || allowExecution
             || allowMutation
+            || allowMetadataMutation
+            || allowRemoteExecution
             || allowWebApi) {
           throw new IllegalArgumentException(
               "--remote-ui does not accept a local project or local permission flags");
@@ -146,10 +160,13 @@ public class HopMcpCommand implements Runnable, IHopCommand, IHasHopMetadataProv
               files,
               variables,
               metadataProvider,
-              allowDeepCheck,
-              allowExecution,
-              allowMutation,
-              allowWebApi,
+              new HopMcpPermissions(
+                  allowDeepCheck,
+                  allowExecution,
+                  allowMutation,
+                  allowWebApi,
+                  allowMetadataMutation,
+                  allowRemoteExecution),
               webClient,
               liveUiEventBroker);
 
@@ -214,6 +231,16 @@ public class HopMcpCommand implements Runnable, IHopCommand, IHasHopMetadataProv
       log.logBasic(
           "Native semantic mutation enabled with SHA-256 preconditions, backup, validation and rollback.");
     }
+    if (allowMetadataMutation) {
+      log.logBasic(
+          "Metadata changes enabled: servers, run configurations, audit, data profiles and database connections.");
+    }
+    if (allowRemoteExecution) {
+      log.logBasic(
+          allowExecution || allowMetadataMutation
+              ? "Use of the project's Hop servers enabled."
+              : "Use of Hop servers needs --allow-execution or --allow-metadata-mutation too.");
+    }
     if (allowWebApi) {
       log.logBasic("Read-only Hop Web REST access enabled for " + webClient.baseUrl());
     }
@@ -224,7 +251,10 @@ public class HopMcpCommand implements Runnable, IHopCommand, IHasHopMetadataProv
 
   private void ensureProjectMetadataProvider(Path projectRoot) {
     Path metadataFolder = projectRoot.resolve("metadata");
-    if (!Files.isDirectory(metadataFolder) || metadataProvider == null) {
+    // Without the folder there is nothing to read, but a first object can create it.
+    if (metadataProvider == null
+        || !(Files.isDirectory(metadataFolder)
+            || (allowMetadataMutation && Files.notExists(metadataFolder)))) {
       return;
     }
     String baseFolder = metadataFolder.toString();

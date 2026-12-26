@@ -54,6 +54,11 @@ final class SensitiveData {
         || normalized.endsWith("auth");
   }
 
+  // Whether authentication is on is not a secret, and hiding it hides a problem.
+  private static boolean isSensitive(String key, Object value) {
+    return !(value instanceof Boolean) && isSensitiveKey(key);
+  }
+
   static String redactText(String text) {
     if (text == null) {
       return null;
@@ -83,7 +88,7 @@ final class SensitiveData {
         Object key = entry.getKey();
         redacted.put(
             key,
-            key instanceof String name && isSensitiveKey(name)
+            key instanceof String name && isSensitive(name, entry.getValue())
                 ? REDACTED
                 : redactValue(entry.getValue()));
       }
@@ -103,7 +108,8 @@ final class SensitiveData {
     Map<String, Object> redacted = new LinkedHashMap<>();
     for (Map.Entry<String, Object> entry : value.entrySet()) {
       String key = entry.getKey();
-      redacted.put(key, isSensitiveKey(key) ? REDACTED : redactValue(entry.getValue()));
+      redacted.put(
+          key, isSensitive(key, entry.getValue()) ? REDACTED : redactValue(entry.getValue()));
     }
     return redacted;
   }

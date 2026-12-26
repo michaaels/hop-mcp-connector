@@ -109,6 +109,110 @@ class HopExecutionRepositoryTest {
   }
 
   @Test
+  void readsTheStoredLogFromItsEndInRedactedChunks() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-execution-log").toRealPath();
+    StringBuilder text = new StringBuilder("connecting with password=hunter2-in-the-log\n");
+    for (int line = 0; line < 500; line++) text.append("line ").append(line).append(" ñ\n");
+    text.append("Read.0 - ERROR: Unknown column\n");
+    ExecutionState state = state("root", null, true, false, 1500L);
+    state.setLoggingText(text.toString());
+    Map<String, ExecutionState> states =
+        Map.of("root", state, "quiet", state("quiet", null, false, false, 1L));
+    IExecutionInfoLocation location =
+        fakeLocation(
+            Map.of(
+                "root", execution("root", root.resolve("a.hpl").toString(), null, 1L),
+                "quiet", execution("quiet", root.resolve("a.hpl").toString(), null, 1L)),
+            states);
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root), null, null, (name, action) -> action.apply(location));
+
+    Map<String, Object> end = repository.log("audit", "root", null, 256);
+    assertSchemaConforms("hop_execution_log", end);
+    assertEquals(true, end.get("eof"));
+    assertTrue(((String) end.get("text")).startsWith("line "), end::toString);
+    assertTrue(((String) end.get("text")).endsWith("ERROR: Unknown column\n"));
+
+    StringBuilder read = new StringBuilder();
+    Map<String, Object> chunk = Map.of("next_offset", 0L);
+    do {
+      chunk =
+          repository.log("audit", "root", ((Number) chunk.get("next_offset")).longValue(), 1_000);
+      assertSchemaConforms("hop_execution_log", chunk);
+      read.append(chunk.get("text"));
+    } while (!Boolean.TRUE.equals(chunk.get("eof")));
+    assertFalse(read.toString().contains("hunter2"));
+    assertEquals(text.toString().lines().count(), read.toString().lines().count());
+    assertTrue(read.toString().contains("line 499 ñ"));
+
+    assertEquals(1, repository.logErrors("audit", "root", 10).size());
+    assertEquals(true, repository.detail("audit", "root").get("logging_available"));
+    Map<String, Object> quiet = repository.log("audit", "quiet", null, 256);
+    assertEquals(false, quiet.get("available"));
+    assertEquals("", quiet.get("text"));
+    McpException missing =
+        assertThrows(McpException.class, () -> repository.log("audit", "none", null, 256));
+    assertEquals("EXECUTION_NOT_FOUND", missing.code());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            repository.log("audit", "root", null, HopExecutionRepository.MAX_LOG_CHUNK_BYTES + 1));
+  }
+
+  @Test
+  void findsTheRunOfAServerAndNotWhatItStarted() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-server-run").toRealPath();
+    Execution workflow = execution("workflow", root.resolve("a.hwf").toString(), "client", 1L);
+    workflow.setExecutionType(ExecutionType.Workflow);
+    workflow.setEnvironmentDetails(Map.of("ContainerId", "run-1"));
+    Execution action = execution("action", null, "workflow", 2L);
+    action.setExecutionType(ExecutionType.Action);
+    Execution child = execution("child", root.resolve("a.hpl").toString(), "workflow", 3L);
+    child.setEnvironmentDetails(Map.of("ContainerId", "run-1"));
+    Execution transform = execution("transform", null, "child", 4L);
+    transform.setExecutionType(ExecutionType.Transform);
+    Execution other = execution("other", root.resolve("a.hpl").toString(), null, 5L);
+    other.setEnvironmentDetails(Map.of("ContainerId", "run-2"));
+    Map<String, Execution> newestFirst = new LinkedHashMap<>();
+    for (Execution execution : List.of(other, transform, child, action, workflow)) {
+      newestFirst.put(execution.getId(), execution);
+    }
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root),
+            null,
+            null,
+            (name, action1) -> action1.apply(fakeLocation(newestFirst, Map.of())));
+
+    assertEquals("workflow", repository.findByServerObjectId("audit", "run-1"));
+    assertEquals("other", repository.findByServerObjectId("audit", "run-2"));
+    assertEquals("", repository.findByServerObjectId("audit", "run-3"));
+  }
+
+  @Test
+  void tellsAStoppedRunFromAFinishedOne() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-stopped").toRealPath();
+    ExecutionState stopped = state("root", null, false, false, 1500L);
+    stopped.setStatusDescription("Stopped");
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root),
+            null,
+            null,
+            (name, action) ->
+                action.apply(
+                    fakeLocation(
+                        Map.of(
+                            "root", execution("root", root.resolve("a.hpl").toString(), null, 1L)),
+                        Map.of("root", stopped))));
+    assertEquals(
+        1, repository.history("audit", null, "stopped", null, null, 0, 10).get("returned"));
+    assertEquals(
+        0, repository.history("audit", null, "finished", null, null, 0, 10).get("returned"));
+  }
+
+  @Test
   void stopsHistoryScanAfterTheRequestedPageAndDefersStateReads() throws Exception {
     Path root = Files.createTempDirectory("hop-mcp-execution-page").toRealPath();
     Map<String, Execution> executions = new LinkedHashMap<>();
@@ -532,6 +636,11 @@ class HopExecutionRepositoryTest {
               if (name.equals("getExecution")) return executions.get(String.valueOf(args[0]));
               if (name.equals("getExecutionState")) return states.get(String.valueOf(args[0]));
               if (name.equals("getExecutionData")) return data.get(String.valueOf(args[0]));
+              if (name.equals("getExecutionStateLoggingText")) {
+                ExecutionState state = states.get(String.valueOf(args[0]));
+                String log = state == null ? null : state.getLoggingText();
+                return log == null ? null : log.substring(0, Math.min(log.length(), (int) args[1]));
+              }
               if (name.equals("findExecutions")) {
                 String parent = String.valueOf(args[0]);
                 return executions.values().stream()

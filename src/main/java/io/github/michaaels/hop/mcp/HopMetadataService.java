@@ -11,8 +11,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.apache.hop.core.util.TranslateUtil;
 import org.apache.hop.core.variables.DescribedVariable;
 import org.apache.hop.metadata.api.HopMetadata;
+import org.apache.hop.metadata.api.HopMetadataObject;
 import org.apache.hop.metadata.api.HopMetadataProperty;
 import org.apache.hop.metadata.api.IHopMetadata;
 import org.apache.hop.metadata.api.IHopMetadataProvider;
@@ -262,11 +264,10 @@ final class HopMetadataService {
 
   private Object projectValue(
       Object value, String key, int depth, IdentityHashMap<Object, Boolean> seen) {
-    if (value == null) return null;
+    if (value == null || value instanceof Boolean) return value;
     if (SensitiveData.isSensitiveKey(key)) return SensitiveData.redactedMarker();
     if (value instanceof String text) return SensitiveData.redactSensitiveText(text);
-    if (value instanceof Number || value instanceof Boolean || value instanceof Enum<?>)
-      return value;
+    if (value instanceof Number || value instanceof Enum<?>) return value;
     if (value instanceof Character || value instanceof java.time.temporal.TemporalAccessor) {
       return SensitiveData.redactSensitiveText(String.valueOf(value));
     }
@@ -306,6 +307,8 @@ final class HopMetadataService {
       return result;
     }
     Map<String, Object> nested = new LinkedHashMap<>();
+    String pluginId = pluginId(value);
+    if (!pluginId.isEmpty()) nested.put("plugin_id", pluginId);
     projectProperties(value, nested, depth, seen);
     if (value instanceof DescribedVariable variable
         && SensitiveData.isSensitiveKey(variable.getName())
@@ -313,6 +316,23 @@ final class HopMetadataService {
       nested.put("value", SensitiveData.redactedMarker());
     }
     return nested.isEmpty() ? Map.of("type", value.getClass().getSimpleName()) : nested;
+  }
+
+  /** The plugin that Hop stores as the key of an object, such as the engine of a run. */
+  private static String pluginId(Object value) {
+    for (Class<?> type = value.getClass(); type != null; type = type.getSuperclass()) {
+      for (Class<?> contract : type.getInterfaces()) {
+        HopMetadataObject annotation = contract.getAnnotation(HopMetadataObject.class);
+        if (annotation == null) continue;
+        try {
+          return safeString(
+              annotation.objectFactory().getDeclaredConstructor().newInstance().getObjectId(value));
+        } catch (Exception ignored) {
+          return "";
+        }
+      }
+    }
+    return "";
   }
 
   private List<Class<IHopMetadata>> metadataClasses() {
@@ -351,8 +371,8 @@ final class HopMetadataService {
     return new LinkedHashMap<>(
         Map.of(
             "key", annotation.key(),
-            "name", annotation.name(),
-            "description", annotation.description(),
+            "name", TranslateUtil.translate(annotation.name(), managedClass),
+            "description", TranslateUtil.translate(annotation.description(), managedClass),
             "category", annotation.category()));
   }
 

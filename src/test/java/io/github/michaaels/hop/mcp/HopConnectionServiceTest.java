@@ -4,16 +4,25 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import org.apache.hop.core.HopEnvironment;
+import org.apache.hop.core.database.DatabaseMeta;
 import org.apache.hop.core.database.DatabaseTestResults;
 import org.apache.hop.core.variables.Variables;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class HopConnectionServiceTest {
+  @BeforeAll
+  static void initializeHopPlugins() throws Exception {
+    HopEnvironment.init();
+  }
+
   @Test
   void usesNativeProbeWithBoundedVariablesAndRedactsDiagnostics() throws Exception {
     AtomicReference<String> configuredTimeout = new AtomicReference<>();
@@ -39,6 +48,70 @@ class HopConnectionServiceTest {
     assertFalse(String.valueOf(result.get("message")).contains("secret"));
     assertFalse(String.valueOf(result.get("message")).contains("second-secret"));
     assertEquals(true, result.get("redaction_applied"));
+  }
+
+  @Test
+  void keepsTheReasonOfAFailureWithoutItsStackTrace() throws Exception {
+    HopConnectionService service =
+        new HopConnectionService(
+            null,
+            new Variables(),
+            true,
+            (database, variables) -> {
+              DatabaseTestResults result = new DatabaseTestResults();
+              result.setMessage(
+                  """
+                  Error connecting to database [db]
+                  The connection attempt failed.
+
+                  The connection attempt failed.
+                  \tat org.postgresql.Driver.connect(Driver.java:297)
+                  \tat java.sql/java.sql.DriverManager.getConnection(DriverManager.java:683) ~[?:?]
+                  Caused by: java.net.UnknownHostException: db.invalid
+                  \t... 12 more
+                  """);
+              return result;
+            },
+            name -> null);
+
+    Map<String, Object> result = service.testConnection("db", 3);
+
+    assertEquals(
+        """
+        Error connecting to database [db]
+        The connection attempt failed.
+        Caused by: java.net.UnknownHostException: db.invalid""",
+        result.get("message"));
+    assertEquals(true, String.valueOf(result.get("hint")).contains("does not resolve"));
+  }
+
+  @Test
+  void contactsNothingWhileAVariableOfTheConnectionOrItsTunnelHasNoValue() throws Exception {
+    DatabaseMeta connection = new DatabaseMeta();
+    connection.setDatabaseType("H2");
+    connection.setHostname("db.example.com");
+    connection.setUsername("${DB_USER}");
+    connection.setPassword("${DB_PASSWORD}");
+    connection.setSshTunnelEnabled(true);
+    connection.setSshTunnelHost("${JUMP_HOST}");
+    connection.setSshTunnelPassword("${JUMP_PASSWORD}");
+    Variables variables = new Variables();
+    variables.setVariable("DB_USER", "etl");
+    HopConnectionService service =
+        new HopConnectionService(
+            null,
+            variables,
+            true,
+            (database, bounded) -> {
+              throw new AssertionError("probe must not run");
+            },
+            name -> connection);
+
+    Map<String, Object> result = service.testConnection("db", 3);
+
+    assertEquals("failure", result.get("status"));
+    assertEquals(
+        List.of("DB_PASSWORD", "JUMP_HOST", "JUMP_PASSWORD"), result.get("unresolved_variables"));
   }
 
   @Test

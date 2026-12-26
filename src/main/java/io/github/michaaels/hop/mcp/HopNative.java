@@ -14,6 +14,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.hop.core.ICheckResult;
 import org.apache.hop.core.Result;
+import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.logging.LoggingObject;
 import org.apache.hop.core.plugins.IPlugin;
 import org.apache.hop.core.plugins.IPluginType;
@@ -21,10 +22,13 @@ import org.apache.hop.core.plugins.PluginRegistry;
 import org.apache.hop.core.variables.IVariables;
 import org.apache.hop.metadata.api.IHopMetadataProvider;
 import org.apache.hop.pipeline.PipelineMeta;
+import org.apache.hop.pipeline.config.IPipelineEngineRunConfiguration;
 import org.apache.hop.pipeline.config.PipelineRunConfiguration;
 import org.apache.hop.pipeline.engine.IPipelineEngine;
 import org.apache.hop.pipeline.engine.PipelineEngineFactory;
+import org.apache.hop.server.IRemoteCapableRunConfiguration;
 import org.apache.hop.workflow.WorkflowMeta;
+import org.apache.hop.workflow.config.IWorkflowEngineRunConfiguration;
 import org.apache.hop.workflow.config.WorkflowRunConfiguration;
 import org.apache.hop.workflow.engine.IWorkflowEngine;
 import org.apache.hop.workflow.engine.WorkflowEngineFactory;
@@ -170,104 +174,93 @@ final class HopNative {
         issues);
   }
 
-  static Map<String, Object> execute(
-      Path file,
-      IVariables variables,
-      IHopMetadataProvider metadataProvider,
-      String runConfigurationName,
-      Map<String, String> parameters,
-      int timeoutSeconds)
-      throws Exception {
-    return execute(
-        file, variables, metadataProvider, runConfigurationName, parameters, timeoutSeconds, null);
-  }
-
-  static Map<String, Object> execute(
-      Path file,
-      IVariables variables,
-      IHopMetadataProvider metadataProvider,
-      String runConfigurationName,
-      Map<String, String> parameters,
-      int timeoutSeconds,
-      AtomicReference<String> logChannelId)
-      throws Exception {
+  static Map<String, Object> execute(HopRunRequest request) throws Exception {
     HopExecutionLifecycle lifecycle = new HopExecutionLifecycle(() -> {});
     try {
-      return execute(
-          file,
-          variables,
-          metadataProvider,
-          runConfigurationName,
-          parameters,
-          timeoutSeconds,
-          logChannelId,
-          lifecycle);
+      return execute(request, new HopRunProgress(), lifecycle);
     } finally {
       lifecycle.callerFinished();
     }
   }
 
   static Map<String, Object> execute(
-      Path file,
-      IVariables variables,
-      IHopMetadataProvider metadataProvider,
-      String runConfigurationName,
-      Map<String, String> parameters,
-      int timeoutSeconds,
-      AtomicReference<String> logChannelId,
-      HopExecutionLifecycle lifecycle)
+      HopRunRequest request, HopRunProgress progress, HopExecutionLifecycle lifecycle)
       throws Exception {
     lifecycle.checkCancellation();
-    if (variables == null || metadataProvider == null) {
+    if (request.variables() == null || request.metadataProvider() == null) {
       throw new IllegalStateException(
           "Hop execution requires an initialized variables space and metadata provider");
     }
-    if (timeoutSeconds < 1 || timeoutSeconds > MAX_EXECUTION_TIMEOUT_SECONDS) {
+    if (request.timeoutSeconds() < 1 || request.timeoutSeconds() > MAX_EXECUTION_TIMEOUT_SECONDS) {
       throw new IllegalArgumentException(
           "timeout_seconds must be between 1 and " + MAX_EXECUTION_TIMEOUT_SECONDS);
     }
-    String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
     String configuration =
-        runConfigurationName == null || runConfigurationName.isBlank()
+        request.runConfiguration() == null || request.runConfiguration().isBlank()
             ? "local"
-            : variables.resolve(runConfigurationName);
-    if (name.endsWith(".hpl")) {
-      ensureLocalPipelineConfiguration(configuration, metadataProvider);
-      return executePipeline(
-          file,
-          variables,
-          metadataProvider,
-          configuration,
-          parameters,
-          timeoutSeconds,
-          logChannelId,
-          lifecycle);
+            : request.variables().resolve(request.runConfiguration());
+    if (!request.isPipeline() && !request.isWorkflow()) {
+      throw new IllegalArgumentException("Execution supports .hpl and .hwf only");
     }
-    if (name.endsWith(".hwf")) {
-      ensureLocalWorkflowConfiguration(configuration, metadataProvider);
-      return executeWorkflow(
-          file,
-          variables,
-          metadataProvider,
-          configuration,
-          parameters,
-          timeoutSeconds,
-          logChannelId,
-          lifecycle);
+    Object engine = engineConfiguration(request, configuration);
+    String engineId =
+        engine instanceof IPipelineEngineRunConfiguration pipeline
+            ? pipeline.getEnginePluginId()
+            : ((IWorkflowEngineRunConfiguration) engine).getEnginePluginId();
+    if (HopRemoteExecution.ENGINE.equalsIgnoreCase(engineId)
+        && engine instanceof IRemoteCapableRunConfiguration remote) {
+      if (!request.hopServers()) {
+        throw McpException.authorization(
+            "REMOTE_EXECUTION_DISABLED",
+            "Run configuration '"
+                + configuration
+                + "' runs on a Hop server. Restart with --allow-remote-execution to allow it.");
+      }
+      return HopRemoteExecution.run(request, configuration, remote, progress, lifecycle);
     }
-    throw new IllegalArgumentException("Execution supports .hpl and .hwf only");
+    if (!"local".equalsIgnoreCase(engineId) && !"localsingle".equalsIgnoreCase(engineId)) {
+      throw McpException.validation(
+          "ENGINE_NOT_SUPPORTED",
+          "Run configuration '"
+              + configuration
+              + "' uses the engine '"
+              + engineId
+              + "'. Only Local and Remote can be used from here.");
+    }
+    return request.isPipeline()
+        ? executePipeline(request, configuration, progress, lifecycle)
+        : executeWorkflow(request, configuration, progress, lifecycle);
+  }
+
+  private static Object engineConfiguration(HopRunRequest request, String name) throws Exception {
+    Object engine;
+    if (request.isPipeline()) {
+      PipelineRunConfiguration configuration =
+          request.metadataProvider().getSerializer(PipelineRunConfiguration.class).load(name);
+      engine = configuration == null ? null : configuration.getEngineRunConfiguration();
+    } else {
+      WorkflowRunConfiguration configuration =
+          request.metadataProvider().getSerializer(WorkflowRunConfiguration.class).load(name);
+      engine = configuration == null ? null : configuration.getEngineRunConfiguration();
+    }
+    if (engine == null) {
+      throw new IllegalArgumentException(
+          (request.isPipeline() ? "Pipeline" : "Workflow")
+              + " run configuration not found or has no engine: "
+              + name);
+    }
+    return engine;
   }
 
   private static Map<String, Object> executePipeline(
-      Path file,
-      IVariables variables,
-      IHopMetadataProvider metadataProvider,
+      HopRunRequest request,
       String configuration,
-      Map<String, String> parameters,
-      int timeoutSeconds,
-      AtomicReference<String> logChannelId,
+      HopRunProgress progress,
       HopExecutionLifecycle lifecycle)
       throws Exception {
+    Path file = request.file();
+    IVariables variables = request.variables();
+    IHopMetadataProvider metadataProvider = request.metadataProvider();
     AtomicReference<IPipelineEngine<PipelineMeta>> engineRef = new AtomicReference<>();
     ExecutorService executor = executionExecutor();
     long started = System.currentTimeMillis();
@@ -286,8 +279,9 @@ final class HopNative {
                         variables, configuration, metadataProvider, meta);
                 engineRef.set(engine);
                 lifecycle.checkCancellation();
-                if (logChannelId != null) logChannelId.set(engine.getLogChannelId());
-                applyParameters(engine, parameters);
+                if (request.logLevel() != null) engine.setLogLevel(request.logLevel());
+                progress.started(engine.getLogChannelId());
+                applyParameters(engine, request.parameters());
                 engine.activateParameters(engine);
                 engine.prepareExecution();
                 lifecycle.checkCancellation();
@@ -299,7 +293,7 @@ final class HopNative {
               }
             });
     try {
-      return future.get(timeoutSeconds, TimeUnit.SECONDS);
+      return future.get(request.timeoutSeconds(), TimeUnit.SECONDS);
     } catch (InterruptedException e) {
       lifecycle.cancel();
       IPipelineEngine<PipelineMeta> engine = engineRef.get();
@@ -326,15 +320,14 @@ final class HopNative {
   }
 
   private static Map<String, Object> executeWorkflow(
-      Path file,
-      IVariables variables,
-      IHopMetadataProvider metadataProvider,
+      HopRunRequest request,
       String configuration,
-      Map<String, String> parameters,
-      int timeoutSeconds,
-      AtomicReference<String> logChannelId,
+      HopRunProgress progress,
       HopExecutionLifecycle lifecycle)
       throws Exception {
+    Path file = request.file();
+    IVariables variables = request.variables();
+    IHopMetadataProvider metadataProvider = request.metadataProvider();
     AtomicReference<IWorkflowEngine<WorkflowMeta>> engineRef = new AtomicReference<>();
     ExecutorService executor = executionExecutor();
     long started = System.currentTimeMillis();
@@ -346,27 +339,24 @@ final class HopNative {
               IWorkflowEngine<WorkflowMeta> engine = null;
               lifecycle.checkCancellation();
               WorkflowMeta meta = new WorkflowMeta(variables, file.toString(), metadataProvider);
+              LoggingObject parent = new LoggingObject("ApacheHopMCP");
+              if (request.logLevel() != null) parent.setLogLevel(request.logLevel());
               lifecycle.checkCancellation();
               engine =
                   WorkflowEngineFactory.createWorkflowEngine(
-                      variables,
-                      configuration,
-                      metadataProvider,
-                      meta,
-                      new LoggingObject("ApacheHopMCP"));
+                      variables, configuration, metadataProvider, meta, parent);
               engineRef.set(engine);
               lifecycle.checkCancellation();
-              if (logChannelId != null) {
-                logChannelId.set(engine.getLogChannel().getLogChannelId());
-              }
-              applyParameters(engine, parameters);
+              if (request.logLevel() != null) engine.setLogLevel(request.logLevel());
+              progress.started(engine.getLogChannel().getLogChannelId());
+              applyParameters(engine, request.parameters());
               engine.activateParameters(engine);
               lifecycle.checkCancellation();
               Result result = engine.startExecution();
               return workflowResult(file, configuration, engine, result, started, false);
             });
     try {
-      return future.get(timeoutSeconds, TimeUnit.SECONDS);
+      return future.get(request.timeoutSeconds(), TimeUnit.SECONDS);
     } catch (InterruptedException e) {
       lifecycle.cancel();
       IWorkflowEngine<WorkflowMeta> engine = engineRef.get();
@@ -395,7 +385,7 @@ final class HopNative {
     }
   }
 
-  private static ExecutorService executionExecutor() {
+  static ExecutorService executionExecutor() {
     return Executors.newSingleThreadExecutor(
         runnable -> {
           Thread thread = new Thread(runnable, "hop-mcp-connector-execution");
@@ -436,42 +426,9 @@ final class HopNative {
     }
   }
 
-  private static void ensureLocalPipelineConfiguration(
-      String name, IHopMetadataProvider metadataProvider) throws Exception {
-    PipelineRunConfiguration configuration =
-        metadataProvider.getSerializer(PipelineRunConfiguration.class).load(name);
-    if (configuration == null || configuration.getEngineRunConfiguration() == null) {
-      throw new IllegalArgumentException(
-          "Pipeline run configuration not found or has no engine: " + name);
-    }
-    ensureLocal(configuration.getEngineRunConfiguration().getEnginePluginId(), name);
-  }
-
-  private static void ensureLocalWorkflowConfiguration(
-      String name, IHopMetadataProvider metadataProvider) throws Exception {
-    WorkflowRunConfiguration configuration =
-        metadataProvider.getSerializer(WorkflowRunConfiguration.class).load(name);
-    if (configuration == null || configuration.getEngineRunConfiguration() == null) {
-      throw new IllegalArgumentException(
-          "Workflow run configuration not found or has no engine: " + name);
-    }
-    ensureLocal(configuration.getEngineRunConfiguration().getEnginePluginId(), name);
-  }
-
-  private static void ensureLocal(String engineId, String configuration) {
-    if (!"local".equalsIgnoreCase(engineId) && !"localsingle".equalsIgnoreCase(engineId)) {
-      throw new SecurityException(
-          "hop_execute only permits a local engine; run configuration '"
-              + configuration
-              + "' uses '"
-              + engineId
-              + "'");
-    }
-  }
-
-  private static void applyParameters(
+  static void applyParameters(
       org.apache.hop.core.parameters.INamedParameters engine, Map<String, String> parameters)
-      throws Exception {
+      throws HopException {
     if (parameters == null) return;
     for (Map.Entry<String, String> entry : parameters.entrySet()) {
       if (entry.getKey() == null || entry.getKey().isBlank() || entry.getValue() == null) {
@@ -538,7 +495,7 @@ final class HopNative {
         true);
   }
 
-  private static Map<String, Object> executionResult(
+  static Map<String, Object> executionResult(
       String kind,
       Path file,
       String configuration,

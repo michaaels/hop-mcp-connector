@@ -3,23 +3,15 @@ package io.github.michaaels.hop.mcp;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
 import java.util.function.Consumer;
-import java.util.stream.Stream;
 import org.apache.hop.core.parameters.INamedParameterDefinitions;
 import org.apache.hop.core.variables.IVariables;
 import org.apache.hop.metadata.api.IHopMetadataProvider;
@@ -36,11 +28,6 @@ import org.apache.hop.workflow.action.ActionMeta;
  */
 final class HopDefinitionMutator {
   static final int MAX_OPERATIONS = 50;
-  static final int MAX_TRANSACTIONS = 100;
-  static final long MAX_BACKUP_BYTES = 32L * 1024 * 1024;
-  static final Duration TRANSACTION_TTL = Duration.ofHours(1);
-  private static final int MAX_BACKUP_SCAN_ENTRIES = 1_000;
-  private static final String BACKUP_FILE_NAME = "definition.backup";
 
   private final ProjectFiles files;
   private final IVariables variables;
@@ -48,7 +35,7 @@ final class HopDefinitionMutator {
   private final HopSemanticEventSink eventSink;
   private final HopComponentAuthoring componentAuthoring;
   private final Consumer<Path> definitionInvalidator;
-  private final Map<String, MutationRecord> transactions = new LinkedHashMap<>();
+  private final HopFileTransactions transactions;
   private HopWebProjectWork.Session webWork;
 
   HopDefinitionMutator(
@@ -70,7 +57,24 @@ final class HopDefinitionMutator {
       IHopMetadataProvider metadataProvider,
       HopSemanticEventSink eventSink,
       Consumer<Path> definitionInvalidator) {
+    this(
+        files,
+        variables,
+        metadataProvider,
+        eventSink,
+        definitionInvalidator,
+        new HopFileTransactions(files));
+  }
+
+  HopDefinitionMutator(
+      ProjectFiles files,
+      IVariables variables,
+      IHopMetadataProvider metadataProvider,
+      HopSemanticEventSink eventSink,
+      Consumer<Path> definitionInvalidator,
+      HopFileTransactions transactions) {
     this.files = files;
+    this.transactions = transactions;
     this.variables = variables;
     this.metadataProvider = metadataProvider;
     this.eventSink = eventSink == null ? HopSemanticEventSink.NONE : eventSink;
@@ -170,62 +174,24 @@ final class HopDefinitionMutator {
       return result;
     }
 
-    Instant createdAt = Instant.now();
-    expireTransactions(createdAt);
-    if (transactions.size() >= MAX_TRANSACTIONS) {
-      throw new IOException(
-          "Mutation transaction limit reached; retry after a transaction expires");
-    }
-    BackupUsage backupUsage = inspectBackupStore(createdAt);
-    if (existed && backupUsage.bytes > MAX_BACKUP_BYTES - previous.length) {
-      throw new IOException("Mutation backup storage byte limit reached");
-    }
-    if (existed && backupUsage.directories >= MAX_TRANSACTIONS) {
-      throw new IOException("Mutation backup storage transaction limit reached");
-    }
-
-    String transactionId = UUID.randomUUID().toString();
-    Path backup = null;
-    if (existed) {
-      backup = createBackup(transactionId, previous);
-    }
-
-    boolean written = false;
-    try {
-      boolean atomicReplaceUsed = commit(target, serialized, existed, oldHash);
-      written = true;
-      validateFile(kind, target);
-      definitionInvalidator.accept(target);
-      result.put("atomic_replace_used", atomicReplaceUsed);
-    } catch (Exception writeFailure) {
-      try {
-        if (written) rollbackFailedWrite(target, backup, existed, transactionId, oldHash);
-        if (backup != null) deleteBackupDirectory(transactionId);
-      } catch (Exception recoveryFailure) {
-        writeFailure.addSuppressed(recoveryFailure);
-      }
-      if (!written) throw writeFailure;
-      throw new IOException(
-          "Native validation failed after write; recovery was attempted", writeFailure);
-    }
-
-    retainTransaction(
-        new MutationRecord(
-            transactionId,
-            relative,
-            kind,
-            target,
-            backup,
-            existed,
-            oldHash,
-            newHash,
-            createdAt.plus(TRANSACTION_TTL)));
+    HopFileTransactions.Receipt receipt =
+        transactions.commit(
+            new HopFileTransactions.Write(
+                relative,
+                kind,
+                "definition",
+                target,
+                existed ? previous : null,
+                serialized,
+                file -> validateFile(kind, file),
+                definitionInvalidator::accept));
+    result.put("atomic_replace_used", receipt.atomicReplaceUsed());
     result.put("applied", true);
     result.put("preview", false);
-    result.put("backup", backup == null ? "" : "protected");
-    result.put("transaction_id", transactionId);
+    result.put("backup", receipt.backedUp() ? "protected" : "");
+    result.put("transaction_id", receipt.id());
     result.put("rollback_available", true);
-    result.put("expires_at", createdAt.plus(TRANSACTION_TTL).toString());
+    result.put("expires_at", receipt.expiresAt().toString());
     result.put(
         "semantic_event_published",
         eventType != null
@@ -234,7 +200,7 @@ final class HopDefinitionMutator {
                     eventType,
                     relative.replace('\\', '/'),
                     kind,
-                    transactionId,
+                    receipt.id(),
                     oldHash,
                     newHash,
                     changes)));
@@ -243,93 +209,36 @@ final class HopDefinitionMutator {
 
   synchronized Map<String, Object> rollback(String transactionId, String expectedSha256)
       throws Exception {
-    expireTransactions(Instant.now());
-    if (transactionId == null || transactionId.isBlank()) {
-      throw new IllegalArgumentException("transaction_id is required");
+    String relative = transactions.require(transactionId).relative();
+    HopFileTransactions.Restored restored;
+    try (var work = webWork == null ? null : webWork.write(target(relative))) {
+      restored = transactions.rollback(transactionId, expectedSha256);
     }
-    MutationRecord record = transactions.get(transactionId);
-    if (record == null || record.rolledBack) {
-      throw new IllegalArgumentException("Unknown or already rolled back mutation transaction");
-    }
-    try (var work = webWork == null ? null : webWork.write(target(record.relative))) {
-      return rollbackTarget(record, expectedSha256);
-    }
-  }
-
-  private Map<String, Object> rollbackTarget(MutationRecord record, String expectedSha256)
-      throws Exception {
-    String transactionId = record.id;
-    if (!Files.isRegularFile(record.target, LinkOption.NOFOLLOW_LINKS)
-        || Files.isSymbolicLink(record.target)) {
-      throw new IOException("Mutated definition is missing or no longer a regular file");
-    }
-    byte[] current = files.readBytes(record.target);
-    String currentHash = ProjectFiles.sha256(current);
-    if (expectedSha256 == null
-        || expectedSha256.isBlank()
-        || !expectedSha256.equalsIgnoreCase(currentHash)) {
-      throw McpException.precondition(
-          "ROLLBACK_STALE_SHA256",
-          "Definition changed after the mutation; refresh its SHA-256 before rollback.",
-          true);
-    }
-
-    boolean atomicReplaceUsed = false;
-    if (record.existed) {
-      if (record.backup == null || !isSafeBackupFile(record.id, record.backup)) {
-        throw new IOException("Mutation backup is unavailable");
-      }
-      byte[] original = files.readBytes(record.backup);
-      if (!record.oldHash.equals(ProjectFiles.sha256(original))) {
-        throw new IOException("Mutation backup integrity check failed");
-      }
-      atomicReplaceUsed = commit(record.target, original, true, currentHash);
-      try {
-        validateFile(record.kind, record.target);
-        definitionInvalidator.accept(record.target);
-      } catch (Exception rollbackFailure) {
-        try {
-          atomicReplace(record.target, current);
-          validateFile(record.kind, record.target);
-          definitionInvalidator.accept(record.target);
-        } catch (Exception recoveryFailure) {
-          rollbackFailure.addSuppressed(recoveryFailure);
-        }
-        throw rollbackFailure;
-      }
-    } else {
-      requireCurrentSnapshot(record.target, currentHash);
-      Files.delete(record.target);
-      definitionInvalidator.accept(record.target);
-    }
-
-    record.rolledBack = true;
-    if (record.backup != null) {
-      try {
-        deleteBackupDirectory(record.id);
-      } catch (IOException ignored) {
-        // A completed rollback must remain successful if only backup cleanup failed.
-      }
-    }
-    transactions.remove(transactionId);
-    Map<String, Object> result = new LinkedHashMap<>();
-    result.put("transaction_id", transactionId);
-    result.put("path", record.relative.replace('\\', '/'));
-    result.put("rolled_back", true);
-    result.put("restored_existing_file", record.existed);
-    result.put("restored_sha256", record.oldHash);
-    result.put("atomic_replace_used", atomicReplaceUsed);
+    Map<String, Object> result = rollbackResult(transactionId, restored);
     result.put(
         "semantic_event_published",
         publishEvent(
             new HopSemanticEventSink.Event(
                 "mutation_rolled_back",
-                record.relative.replace('\\', '/'),
-                record.kind,
+                relative.replace('\\', '/'),
+                restored.write().kind(),
                 transactionId,
-                currentHash,
-                record.oldHash,
+                restored.replacedSha256(),
+                restored.restoredSha256(),
                 List.of())));
+    return result;
+  }
+
+  static Map<String, Object> rollbackResult(
+      String transactionId, HopFileTransactions.Restored restored) {
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("transaction_id", transactionId);
+    result.put("path", restored.write().relative().replace('\\', '/'));
+    result.put("rolled_back", true);
+    result.put("restored_existing_file", restored.write().previous() != null);
+    result.put("restored_sha256", restored.restoredSha256());
+    result.put("atomic_replace_used", restored.atomicReplaceUsed());
+    result.put("semantic_event_published", false);
     return result;
   }
 
@@ -423,281 +332,6 @@ final class HopDefinitionMutator {
       throw new IllegalArgumentException("kind does not match the definition file extension");
     }
     return inferred;
-  }
-
-  private static boolean atomicReplace(Path target, byte[] content) throws IOException {
-    return commit(target, content, true, null);
-  }
-
-  private static boolean commit(Path target, byte[] content, boolean existed, String previousSha)
-      throws IOException {
-    Path temporary =
-        Files.createTempFile(target.getParent(), "." + target.getFileName() + ".mcp-", ".tmp");
-    try {
-      Files.write(temporary, content, StandardOpenOption.TRUNCATE_EXISTING);
-      if (!existed) {
-        try {
-          Files.move(temporary, target);
-        } catch (FileAlreadyExistsException conflict) {
-          throw McpException.conflict(
-              "DEFINITION_ALREADY_EXISTS", "A definition already exists at the target.");
-        }
-        return false;
-      }
-      if (previousSha != null) requireCurrentSnapshot(target, previousSha);
-      return move(temporary, target);
-    } finally {
-      Files.deleteIfExists(temporary);
-    }
-  }
-
-  private static void requireCurrentSnapshot(Path target, String expected) throws IOException {
-    if (!expected.equals(ProjectFiles.sha256(readSnapshot(target))))
-      throw McpException.precondition(
-          "STALE_SHA256", "Definition changed before saving. Refresh it and retry.", true);
-  }
-
-  private static byte[] readSnapshot(Path target) throws IOException {
-    try (var input = Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS)) {
-      return input.readNBytes((int) ProjectFiles.MAX_READ_BYTES + 1);
-    } catch (java.nio.file.NoSuchFileException missing) {
-      throw McpException.precondition(
-          "STALE_SHA256", "Definition disappeared before saving.", true);
-    }
-  }
-
-  private static boolean move(Path source, Path target) throws IOException {
-    try {
-      Files.move(
-          source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      return true;
-    } catch (AtomicMoveNotSupportedException e) {
-      Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
-      return false;
-    }
-  }
-
-  private void rollbackFailedWrite(
-      Path target, Path backup, boolean existed, String transactionId, String expectedHash)
-      throws IOException {
-    try {
-      if (existed && backup != null && isSafeBackupFile(transactionId, backup)) {
-        byte[] original = files.readBytes(backup);
-        if (!expectedHash.equals(ProjectFiles.sha256(original))) {
-          throw new IOException("Mutation backup integrity check failed during recovery");
-        }
-        atomicReplace(target, original);
-      } else if (!existed) {
-        Files.deleteIfExists(target);
-      } else {
-        throw new IOException("Mutation backup is unavailable during recovery");
-      }
-    } finally {
-      definitionInvalidator.accept(target);
-    }
-  }
-
-  private void retainTransaction(MutationRecord record) {
-    transactions.put(record.id, record);
-  }
-
-  private void expireTransactions(Instant now) {
-    var iterator = transactions.entrySet().iterator();
-    while (iterator.hasNext()) {
-      MutationRecord record = iterator.next().getValue();
-      if (!now.isBefore(record.expiresAt)) {
-        if (record.backup != null) {
-          try {
-            deleteBackupDirectory(record.id);
-          } catch (IOException ignored) {
-            // Expired transactions are no longer rollback-capable; leave unsafe state untouched.
-          }
-        }
-        iterator.remove();
-      }
-    }
-  }
-
-  private Path createBackup(String transactionId, byte[] previous) throws IOException {
-    Path directory = ensureBackupRoot().resolve(transactionId);
-    try {
-      Files.createDirectory(directory);
-    } catch (FileAlreadyExistsException e) {
-      throw new IOException("Mutation backup transaction directory already exists", e);
-    }
-    Path backup = directory.resolve(BACKUP_FILE_NAME);
-    try {
-      Files.write(backup, previous, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-      return backup;
-    } catch (IOException failure) {
-      try {
-        deleteBackupDirectory(transactionId);
-      } catch (IOException cleanupFailure) {
-        failure.addSuppressed(cleanupFailure);
-      }
-      throw failure;
-    }
-  }
-
-  private BackupUsage inspectBackupStore(Instant now) throws IOException {
-    Path root = backupRootIfPresent();
-    if (root == null) return new BackupUsage(0, 0);
-    int directories = 0;
-    long bytes = 0;
-    int scanned = 0;
-    List<String> expiredDirectories = new ArrayList<>();
-    try (Stream<Path> entries = Files.list(root)) {
-      for (Path directory : (Iterable<Path>) entries::iterator) {
-        if (++scanned > MAX_BACKUP_SCAN_ENTRIES) {
-          throw new IOException("Mutation backup storage scan limit reached");
-        }
-        String id = directory.getFileName().toString();
-        if (!isTransactionId(id) || !isSafeDirectory(directory)) {
-          throw new IOException("Mutation backup storage contains malformed state");
-        }
-        Path backup = directory.resolve(BACKUP_FILE_NAME);
-        int childCount = 0;
-        try (Stream<Path> children = Files.list(directory)) {
-          for (Path child : (Iterable<Path>) children::iterator) {
-            if (++childCount > 1
-                || !child.getFileName().toString().equals(BACKUP_FILE_NAME)
-                || Files.isSymbolicLink(child)
-                || !Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) {
-              throw new IOException("Mutation backup storage contains malformed state");
-            }
-          }
-        }
-        if (childCount == 1) {
-          long size = Files.size(backup);
-          if (size > ProjectFiles.MAX_READ_BYTES) {
-            throw new IOException("Mutation backup storage contains an oversized backup");
-          }
-          bytes = Math.addExact(bytes, size);
-        }
-
-        MutationRecord record = transactions.get(id);
-        if (record != null && !record.rolledBack && (record.backup == null || childCount != 1)) {
-          throw new IOException("Mutation backup storage contains malformed state");
-        }
-        boolean active = record != null && !record.rolledBack && now.isBefore(record.expiresAt);
-        boolean rolledBack = record != null && record.rolledBack;
-        boolean expired =
-            !now.isBefore(
-                Files.getLastModifiedTime(directory, LinkOption.NOFOLLOW_LINKS)
-                    .toInstant()
-                    .plus(TRANSACTION_TTL));
-        if ((rolledBack || (expired && !active))) {
-          expiredDirectories.add(id);
-          if (childCount == 1) bytes -= Files.size(backup);
-          continue;
-        }
-        directories++;
-      }
-    } catch (ArithmeticException e) {
-      throw new IOException("Mutation backup storage byte count overflowed", e);
-    }
-    for (String id : expiredDirectories) deleteBackupDirectory(id);
-    if (directories > MAX_TRANSACTIONS || bytes > MAX_BACKUP_BYTES) {
-      throw new IOException("Mutation backup storage limit exceeded");
-    }
-    return new BackupUsage(directories, bytes);
-  }
-
-  private Path ensureBackupRoot() throws IOException {
-    Path control = files.root().resolve(HopLiveUiEventBroker.CONTROL_DIRECTORY);
-    ensureDirectory(control);
-    Path backups = control.resolve("backups");
-    ensureDirectory(backups);
-    return backups;
-  }
-
-  private Path backupRootIfPresent() throws IOException {
-    Path control = files.root().resolve(HopLiveUiEventBroker.CONTROL_DIRECTORY);
-    if (!Files.exists(control, LinkOption.NOFOLLOW_LINKS)) return null;
-    requireSafeDirectory(control);
-    Path backups = control.resolve("backups");
-    if (!Files.exists(backups, LinkOption.NOFOLLOW_LINKS)) return null;
-    requireSafeDirectory(backups);
-    return backups;
-  }
-
-  private static void ensureDirectory(Path directory) throws IOException {
-    if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
-      try {
-        Files.createDirectory(directory);
-      } catch (FileAlreadyExistsException ignored) {
-        // Validate the concurrently created entry below.
-      }
-    }
-    requireSafeDirectory(directory);
-  }
-
-  private static void requireSafeDirectory(Path directory) throws IOException {
-    if (!isSafeDirectory(directory)) {
-      throw new IOException("Mutation backup storage path is not a safe directory");
-    }
-  }
-
-  private static boolean isSafeDirectory(Path directory) throws IOException {
-    var attrs =
-        Files.readAttributes(
-            directory,
-            java.nio.file.attribute.BasicFileAttributes.class,
-            LinkOption.NOFOLLOW_LINKS);
-    return attrs.isDirectory() && !attrs.isSymbolicLink() && !attrs.isOther();
-  }
-
-  private boolean isSafeBackupFile(String transactionId, Path backup) throws IOException {
-    if (!isTransactionId(transactionId)) return false;
-    Path root = backupRootIfPresent();
-    if (root == null) return false;
-    Path directory = root.resolve(transactionId);
-    return isSafeDirectory(directory)
-        && backup.equals(directory.resolve(BACKUP_FILE_NAME))
-        && !Files.isSymbolicLink(backup)
-        && Files.isRegularFile(backup, LinkOption.NOFOLLOW_LINKS);
-  }
-
-  private void deleteBackupDirectory(String transactionId) throws IOException {
-    if (!isTransactionId(transactionId)) throw new IOException("Invalid mutation transaction id");
-    Path root = backupRootIfPresent();
-    if (root == null) return;
-    Path directory = root.resolve(transactionId);
-    if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) return;
-    if (!isSafeDirectory(directory)) {
-      throw new IOException("Mutation backup transaction directory is unsafe");
-    }
-    List<Path> childrenToDelete = new ArrayList<>();
-    try (Stream<Path> children = Files.list(directory)) {
-      for (Path child : (Iterable<Path>) children::iterator) {
-        if (!child.getFileName().toString().equals(BACKUP_FILE_NAME)
-            || Files.isSymbolicLink(child)
-            || !Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) {
-          throw new IOException("Mutation backup transaction directory is malformed");
-        }
-        childrenToDelete.add(child);
-      }
-    }
-    for (Path child : childrenToDelete) Files.delete(child);
-    Files.deleteIfExists(directory);
-  }
-
-  private static boolean isTransactionId(String value) {
-    try {
-      return UUID.fromString(value).toString().equals(value);
-    } catch (RuntimeException e) {
-      return false;
-    }
-  }
-
-  private static final class BackupUsage {
-    private final int directories;
-    private final long bytes;
-
-    private BackupUsage(int directories, long bytes) {
-      this.directories = directories;
-      this.bytes = bytes;
-    }
   }
 
   record VisualDraft(
@@ -1222,43 +856,5 @@ final class HopDefinitionMutator {
 
   private static String value(String value) {
     return value == null ? "" : value;
-  }
-
-  private static final class MutationRecord {
-    private final String id;
-    private final String relative;
-    private final String kind;
-    private final Path target;
-    private final Path backup;
-    private final boolean existed;
-    private final String oldHash;
-
-    @SuppressWarnings("unused")
-    private final String newHash;
-
-    private final Instant expiresAt;
-
-    private boolean rolledBack;
-
-    private MutationRecord(
-        String id,
-        String relative,
-        String kind,
-        Path target,
-        Path backup,
-        boolean existed,
-        String oldHash,
-        String newHash,
-        Instant expiresAt) {
-      this.id = id;
-      this.relative = relative;
-      this.kind = kind;
-      this.target = target;
-      this.backup = backup;
-      this.existed = existed;
-      this.oldHash = oldHash;
-      this.newHash = newHash;
-      this.expiresAt = expiresAt;
-    }
   }
 }

@@ -10,9 +10,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.apache.hop.core.HopEnvironment;
 import org.apache.hop.core.variables.DescribedVariable;
 import org.apache.hop.metadata.serializer.memory.MemoryMetadataProvider;
 import org.apache.hop.pipeline.config.PipelineRunConfiguration;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -20,6 +22,11 @@ class HopMetadataOutputSchemaTest {
   @TempDir Path project;
   private final JsonSchemaValidator validator = new JacksonJsonSchemaValidatorSupplier().get();
   private final Map<String, Object> schema = HopMcpServer.outputSchemaFor("hop_metadata_get");
+
+  @BeforeAll
+  static void registerMetadataTypes() throws Exception {
+    HopEnvironment.init();
+  }
 
   @Test
   void projectsNativeVariableRowsWithoutExposingNamedSecrets() throws Exception {

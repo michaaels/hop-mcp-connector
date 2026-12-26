@@ -79,8 +79,11 @@ final class HopDiagnosisService {
 
     Evidence executionEvidence = executionEvidence(detail, summary);
     Evidence metricEvidence = metricsEvidence(objectMap(executionSnapshot.get("metrics")));
-    Evidence logEvidence = logsEvidence(channelId, includeGeneral, logFrom, logTo);
-    Evidence definitionEvidence = definitionEvidence(path);
+    Evidence logEvidence =
+        channelId == null || channelId.isBlank()
+            ? storedLogEvidence(location, executionId)
+            : logsEvidence(channelId, includeGeneral, logFrom, logTo);
+    Evidence definitionEvidence = definitionEvidence(HopExecutionRepository.projectPath(path));
     Evidence configurationEvidence = configurationEvidence(path, runConfiguration);
     Evidence previousEvidence =
         previousEvidence(objectMap(executionSnapshot.get("history")), executionId);
@@ -189,10 +192,36 @@ final class HopDiagnosisService {
     }
   }
 
-  private Evidence logsEvidence(String channelId, boolean includeGeneral, int from, int to) {
-    if (channelId == null || channelId.isBlank()) {
-      return unavailable("LOG_CHANNEL_NOT_PROVIDED");
+  /** The errors of the log kept with the execution, also when it ran on a Hop server. */
+  private Evidence storedLogEvidence(String location, String executionId) {
+    try {
+      List<String> lines = executions.logErrors(location, executionId, MAX_LOG_ERRORS + 1);
+      List<Map<String, Object>> errors =
+          lines.stream()
+              .limit(MAX_LOG_ERRORS)
+              .map(
+                  line ->
+                      Map.<String, Object>of(
+                          "timestamp",
+                          0,
+                          "level",
+                          "Error",
+                          "message",
+                          safeText(line, MAX_VALUE_LENGTH)))
+              .toList();
+      Map<String, Object> value = new LinkedHashMap<>();
+      value.put("available", true);
+      value.put("event_count", lines.size());
+      value.put("error_count", lines.size());
+      value.put("errors", errors);
+      value.put("truncated", lines.size() > errors.size());
+      return new Evidence(value, true, lines.size() > errors.size());
+    } catch (Exception error) {
+      return unavailable("LOGS_UNAVAILABLE");
     }
+  }
+
+  private Evidence logsEvidence(String channelId, boolean includeGeneral, int from, int to) {
     try {
       Map<String, Object> raw = logs.read(channelId, includeGeneral, from, to);
       List<Map<String, Object>> errors = new ArrayList<>();

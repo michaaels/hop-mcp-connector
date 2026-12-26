@@ -223,7 +223,7 @@ class HopDefinitionMutatorTest {
     String oldestTransaction = null;
     String oldestPath = null;
     String oldestSha256 = null;
-    for (int i = 0; i < HopDefinitionMutator.MAX_TRANSACTIONS; i++) {
+    for (int i = 0; i < HopFileTransactions.MAX_TRANSACTIONS; i++) {
       String relative = "bounded-" + i + ".hwf";
       Files.write(project.resolve(relative), originalXml);
       Map<String, Object> applied =
@@ -261,7 +261,7 @@ class HopDefinitionMutatorTest {
     Path backup = directory.resolve("definition.backup");
     Files.writeString(backup, "expired backup");
     FileTime expired =
-        FileTime.from(Instant.now().minus(HopDefinitionMutator.TRANSACTION_TTL).minusSeconds(10));
+        FileTime.from(Instant.now().minus(HopFileTransactions.TRANSACTION_TTL).minusSeconds(10));
     Files.setLastModifiedTime(directory, expired);
 
     WorkflowMeta original = new WorkflowMeta();
@@ -288,7 +288,7 @@ class HopDefinitionMutatorTest {
   void rejectsMutationWhenBackupStorageExceedsByteLimit() throws Exception {
     Path root = project.resolve(".hop-mcp/backups");
     long bytesPerBackup = ProjectFiles.MAX_READ_BYTES - 1;
-    int backupCount = (int) (HopDefinitionMutator.MAX_BACKUP_BYTES / bytesPerBackup);
+    int backupCount = (int) (HopFileTransactions.MAX_BACKUP_BYTES / bytesPerBackup);
     for (int i = 0; i < backupCount; i++) {
       Path directory = Files.createDirectories(root.resolve(UUID.randomUUID().toString()));
       Path backup = directory.resolve("definition.backup");

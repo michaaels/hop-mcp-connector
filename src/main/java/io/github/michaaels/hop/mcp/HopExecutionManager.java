@@ -9,27 +9,19 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
-import org.apache.hop.core.variables.IVariables;
-import org.apache.hop.metadata.api.IHopMetadataProvider;
 
-/** Tracks a bounded number of explicitly authorized local Hop executions. */
+/** Tracks a bounded number of explicitly authorized Hop executions, here or on a Hop server. */
 final class HopExecutionManager implements AutoCloseable {
   private static final int MAX_ACTIVE_EXECUTIONS = 4;
   private static final int MAX_RETAINED_EXECUTIONS = 100;
+  private static final int REMOTE_STOP_SECONDS = 10;
 
   @FunctionalInterface
   interface NativeRunner {
     Map<String, Object> execute(
-        Path file,
-        IVariables variables,
-        IHopMetadataProvider provider,
-        String configuration,
-        Map<String, String> parameters,
-        int timeoutSeconds,
-        AtomicReference<String> channel,
-        HopExecutionLifecycle lifecycle)
+        HopRunRequest request, HopRunProgress progress, HopExecutionLifecycle lifecycle)
         throws Exception;
   }
 
@@ -55,14 +47,9 @@ final class HopExecutionManager implements AutoCloseable {
     this.executor = executor;
   }
 
-  Map<String, Object> start(
-      Path file,
-      IVariables variables,
-      IHopMetadataProvider metadataProvider,
-      String runConfiguration,
-      Map<String, String> parameters,
-      int timeoutSeconds) {
-    if (timeoutSeconds < 1 || timeoutSeconds > HopNative.MAX_EXECUTION_TIMEOUT_SECONDS) {
+  Map<String, Object> start(HopRunRequest request) {
+    if (request.timeoutSeconds() < 1
+        || request.timeoutSeconds() > HopNative.MAX_EXECUTION_TIMEOUT_SECONDS) {
       throw new IllegalArgumentException(
           "timeout_seconds must be between 1 and " + HopNative.MAX_EXECUTION_TIMEOUT_SECONDS);
     }
@@ -73,7 +60,12 @@ final class HopExecutionManager implements AutoCloseable {
           "Maximum concurrent MCP executions reached: " + MAX_ACTIVE_EXECUTIONS);
     }
     String id = UUID.randomUUID().toString();
-    Job job = new Job(file, runConfiguration, System.currentTimeMillis(), this::completeJob);
+    Job job =
+        new Job(
+            request.file(),
+            request.runConfiguration(),
+            System.currentTimeMillis(),
+            this::completeJob);
     jobs.put(id, job);
     try {
       job.task =
@@ -86,16 +78,7 @@ final class HopExecutionManager implements AutoCloseable {
                 }
                 try {
                   job.lifecycle.checkCancellation();
-                  job.result =
-                      runner.execute(
-                          file,
-                          variables,
-                          metadataProvider,
-                          runConfiguration,
-                          parameters,
-                          timeoutSeconds,
-                          job.logChannelId,
-                          job.lifecycle);
+                  job.result = runner.execute(request, job.progress, job.lifecycle);
                   job.terminalState =
                       Boolean.TRUE.equals(job.result.get("timed_out")) ? "timed_out" : "completed";
                 } catch (InterruptedException e) {
@@ -148,8 +131,11 @@ final class HopExecutionManager implements AutoCloseable {
       result.put("active_executions", active.get());
       result.put("native_worker_active", job.lifecycle.nativeWorkerActive());
       if (job.finishedAt > 0) result.put("finished_at", job.finishedAt);
-      if (job.logChannelId.get() != null) {
-        result.put("log_channel_id", job.logChannelId.get());
+      if (job.progress.logChannelId() != null) {
+        result.put("log_channel_id", job.progress.logChannelId());
+      }
+      if (job.progress.serverObjectId() != null) {
+        result.put("server_object_id", job.progress.serverObjectId());
       }
       if (job.result != null) result.put("result", job.result);
       if (job.error != null) result.put("error", job.error);
@@ -215,8 +201,19 @@ final class HopExecutionManager implements AutoCloseable {
 
   @Override
   public void close() {
-    for (Job job : jobs.values()) requestStop(job);
+    boolean onServer = false;
+    for (Job job : jobs.values()) {
+      onServer |= job.progress.serverObjectId() != null && job.finishedAt == 0;
+      requestStop(job);
+    }
     executor.shutdownNow();
+    if (!onServer) return;
+    // A local run ends with this process; one on a Hop server has to be told.
+    try {
+      executor.awaitTermination(REMOTE_STOP_SECONDS, TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   private static final class Job {
@@ -224,7 +221,7 @@ final class HopExecutionManager implements AutoCloseable {
     private final String runConfiguration;
     private final long startedAt;
     private final HopExecutionLifecycle lifecycle;
-    private final AtomicReference<String> logChannelId = new AtomicReference<>();
+    private final HopRunProgress progress = new HopRunProgress();
     private final java.util.concurrent.atomic.AtomicBoolean activeReleased =
         new java.util.concurrent.atomic.AtomicBoolean();
     private volatile long finishedAt;
