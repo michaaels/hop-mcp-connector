@@ -151,4 +151,5 @@ En la carpeta de auditoría del servidor quedan una copia del flujo, los metadat
 - Funcionan los motores `Local` y `Remote`.
 - Del log se leen los primeros 4 millones de caracteres; si hay más, la respuesta trae `complete: false`.
 - Hop anota como terminada una ejecución que se detuvo, y deja sin final la que se corta al apagar el servidor.
+- No configura los objetos «Pipeline Log» y «Workflow Log» de Hop, que guardan el log en una base de datos con un pipeline propio.
 - Los metadatos se cambian solo dentro de la carpeta del proyecto. En el servidor, el conector solo escribe ubicaciones de auditoría.
