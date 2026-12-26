@@ -179,7 +179,8 @@ final class HopMcpService implements AutoCloseable {
 
   boolean isToolEnabled(String name) {
     return switch (name) {
-      case "hop_deep_check", "hop_test_connection", "hop_schema_compare" -> allowDeepCheck;
+      case "hop_deep_check" -> allowDeepCheck && allowExecution;
+      case "hop_test_connection", "hop_schema_compare" -> allowDeepCheck;
       case "hop_test_definition",
           "hop_execute",
           "hop_start_execution",
@@ -494,10 +495,15 @@ final class HopMcpService implements AutoCloseable {
         truncated);
   }
 
+  /**
+   * Hop's native check runs code stored in the definition: it evaluates JavaScript start scripts,
+   * and resolving fields calls User Defined Java Class methods, also in nested pipelines. Excluding
+   * known components would miss the nested ones, so the check needs the execution permission too.
+   */
   Map<String, Object> deepCheck(String path) throws Exception {
-    if (!allowDeepCheck)
+    if (!allowDeepCheck || !allowExecution)
       throw new SecurityException(
-          "Deep check disabled. Restart with --allow-deep-check; it may access configured external systems.");
+          "Deep check disabled. Restart with --allow-deep-check and --allow-execution; it can run code in the definition and access configured external systems.");
     return HopNative.deepCheck(resolveDefinition(path), variables, metadataProvider);
   }
 

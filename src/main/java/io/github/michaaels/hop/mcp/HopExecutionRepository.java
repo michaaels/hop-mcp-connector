@@ -32,6 +32,10 @@ import org.apache.hop.metadata.api.IHopMetadataSerializer;
 @SuppressWarnings("unchecked")
 final class HopExecutionRepository {
   static final int MAX_HISTORY_SCAN = 1_000;
+
+  // Hop records every transform and action as an execution of its own, so a list of 1,000 ids can
+  // cover only a few dozen runs. Ids are cheap to list; the executions read stay bounded above.
+  static final int MAX_HISTORY_IDS = 10_000;
   static final int MAX_HISTORY_RESULTS = 100;
   static final int MAX_CHILDREN_DEPTH = 32;
   static final int MAX_CHILDREN_NODES = 200;
@@ -544,18 +548,23 @@ final class HopExecutionRepository {
       int offset,
       int limit)
       throws Exception {
-    List<String> ids = location.getExecutionIds(false, MAX_HISTORY_SCAN + 1);
-    boolean scanTruncated = ids.size() > MAX_HISTORY_SCAN;
-    if (scanTruncated) ids = ids.subList(0, MAX_HISTORY_SCAN);
-
+    HopTopLevelRuns runs = new HopTopLevelRuns(location);
     List<Map<String, Object>> page = new ArrayList<>();
+    int examined = 0;
     int matched = 0;
     boolean pageLimitReached = false;
-    for (String id : ids) {
-      Execution execution = location.getExecution(id);
-      if (execution == null || !matchesExecution(execution, path, fromEpochMs, toEpochMs)) continue;
+    boolean runLimitReached = false;
+    for (String id : runs.ids()) {
+      Execution execution = runs.read(id);
+      if (execution == null) continue;
+      if (++examined > MAX_HISTORY_SCAN) {
+        runLimitReached = true;
+        break;
+      }
+      if (!matchesExecution(execution, path, fromEpochMs, toEpochMs)) continue;
 
       ExecutionState state = location.getExecutionState(id, false);
+      runs.learnChildren(state);
       if (!normalizedStatus.isBlank() && !normalizedStatus.equals(statusOf(state))) continue;
 
       matched++;
@@ -568,7 +577,8 @@ final class HopExecutionRepository {
       }
     }
 
-    boolean hasMore = pageLimitReached || scanTruncated;
+    boolean hasMore = pageLimitReached || runLimitReached;
+    boolean scanTruncated = runLimitReached || runs.mayMissOlderRuns();
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("location", locationName);
     result.put("path", path == null ? "" : path);
@@ -578,7 +588,7 @@ final class HopExecutionRepository {
     result.put("offset", offset);
     result.put("limit", limit);
     result.put("count", matched);
-    result.put("count_complete", !hasMore);
+    result.put("count_complete", !hasMore && !scanTruncated);
     result.put("returned", page.size());
     result.put("has_more", hasMore);
     result.put("scan_truncated", scanTruncated);
@@ -752,6 +762,13 @@ final class HopExecutionRepository {
 
   private String safePath(String filename) {
     if (filename == null || filename.isBlank()) return "";
+    // A remote run reads its definition from an exported package on the server, such as
+    // zip:file:///tmp/export_<id>.zip!flows/load.hpl. Keep the definition, not the server's path.
+    int entry = filename.startsWith("zip:") ? filename.lastIndexOf('!') : -1;
+    if (entry >= 0) {
+      String definition = filename.substring(entry + 1).replace('\\', '/').replaceFirst("^/+", "");
+      return "<exported-package>!" + safeText(definition, 4096);
+    }
     try {
       Path path = Path.of(filename);
       if (!path.isAbsolute()) {

@@ -161,6 +161,138 @@ class HopExecutionRepositoryTest {
   }
 
   @Test
+  void listsRunsLaunchedFromAnotherHopWhoseLauncherIsNotRecordedHere() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-remote-run").toRealPath();
+    // Newest first, as Hop lists them: a remote run, then a local workflow with a nested pipeline.
+    Map<String, Execution> executions = new LinkedHashMap<>();
+    Execution remote =
+        execution(
+            "remote",
+            "zip:file:///tmp/export_3f2a.zip!flows/orders.hpl",
+            "launcher-on-the-client",
+            3000L);
+    Execution remoteTransform = execution("remote-t", null, "remote", 3001L);
+    remoteTransform.setExecutionType(ExecutionType.Transform);
+    Execution nested =
+        execution("nested", root.resolve("flows/orders.hpl").toString(), "local", 2001L);
+    Execution local = execution("local", root.resolve("flows/main.hwf").toString(), null, 2000L);
+    local.setExecutionType(ExecutionType.Workflow);
+    Execution lostTransform = execution("lost-t", null, "deleted-pipeline", 1000L);
+    lostTransform.setExecutionType(ExecutionType.Transform);
+    for (Execution item : List.of(remote, remoteTransform, nested, local, lostTransform))
+      executions.put(item.getId(), item);
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root),
+            null,
+            null,
+            (name, action) -> action.apply(fakeLocation(executions, Map.of())));
+
+    Map<String, Object> history = repository.history("server", null, null, null, null, 0, 10);
+    assertSchemaConforms("hop_execution_history", history);
+    assertEquals(List.of("remote", "local"), executionIds(history));
+    assertEquals(2, history.get("count"));
+    assertEquals(true, history.get("count_complete"));
+    Map<?, ?> row = (Map<?, ?>) ((List<?>) history.get("executions")).getFirst();
+    assertEquals("launcher-on-the-client", row.get("parent_id"));
+    assertEquals("unresolved", row.get("parent_relationship"));
+    assertEquals("<exported-package>!flows/orders.hpl", row.get("path"));
+
+    assertEquals(
+        List.of("remote"),
+        executionIds(repository.history("server", "flows/orders.hpl", null, null, null, 0, 10)));
+  }
+
+  @Test
+  void skipsRecordedChildrenWithoutReadingEachOne() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-history-children").toRealPath();
+    int runs = 30;
+    int transforms = 20;
+    Map<String, Execution> executions = new LinkedHashMap<>();
+    Map<String, ExecutionState> states = new LinkedHashMap<>();
+    for (int run = 0; run < runs; run++) {
+      String id = "run-" + run;
+      List<String> children = new java.util.ArrayList<>();
+      for (int transform = 0; transform < transforms; transform++) {
+        String child = id + "-t" + transform;
+        children.add(child);
+        Execution item = execution(child, null, id, 10_000L - run);
+        item.setExecutionType(ExecutionType.Transform);
+        executions.put(child, item);
+      }
+      executions.put(id, execution(id, root.resolve("orders.hpl").toString(), null, 10_000L - run));
+      ExecutionState state = state(id, null, false, false, 10_000L - run);
+      state.setChildIds(children);
+      states.put(id, state);
+    }
+    AtomicInteger reads = new AtomicInteger();
+    IExecutionInfoLocation location = countingReads(fakeLocation(executions, states), reads);
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root), null, null, (name, action) -> action.apply(location));
+
+    Map<String, Object> history =
+        repository.history("local", "no-such-definition", null, null, null, 0, 10);
+    assertEquals(0, history.get("count"));
+    assertEquals(true, history.get("count_complete"));
+    assertTrue(reads.get() <= runs * 3, "reads: " + reads.get() + " of " + executions.size());
+  }
+
+  @Test
+  void aCutListingNeverReportsAnOlderParentAsMissingAndKeepsOlderRuns() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-history-window").toRealPath();
+    Map<String, Execution> executions = new LinkedHashMap<>();
+    // The newest records fill the listing. Their pipeline and its workflow started before them, so
+    // neither is in the listing.
+    for (int i = 0; i <= HopExecutionRepository.MAX_HISTORY_IDS; i++) {
+      Execution child = execution("child-" + i, null, "old-nested", 5000L);
+      executions.put(child.getId(), child);
+    }
+    ExecutionState nestedState = state("old-nested", "old-run", false, false, 1100L);
+    nestedState.setChildIds(List.copyOf(executions.keySet()));
+    executions.put("old-nested", execution("old-nested", null, "old-run", 1100L));
+    executions.put(
+        "old-run", execution("old-run", root.resolve("orders.hpl").toString(), null, 1000L));
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root),
+            null,
+            null,
+            (name, action) ->
+                action.apply(fakeLocation(executions, Map.of("old-nested", nestedState))));
+
+    Map<String, Object> history = repository.history("local", null, null, null, null, 0, 10);
+    assertEquals(List.of("old-run"), executionIds(history));
+    assertEquals(true, history.get("scan_truncated"));
+    assertEquals(false, history.get("count_complete"));
+    assertEquals(false, history.get("has_more"), "There is no further page to ask for");
+  }
+
+  @Test
+  void boundsTheSearchForRunsWithAMissingLauncher() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-history-bound").toRealPath();
+    Map<String, Execution> executions = new LinkedHashMap<>();
+    // Without child ids in the parent's state every transform has to be read on its own.
+    executions.put("run", execution("run", root.resolve("orders.hpl").toString(), null, 9000L));
+    for (int i = 0; i < HopExecutionRepository.MAX_HISTORY_SCAN + 50; i++) {
+      Execution child = execution("child-" + i, null, "run", 8000L);
+      child.setExecutionType(ExecutionType.Transform);
+      executions.put(child.getId(), child);
+    }
+    AtomicInteger reads = new AtomicInteger();
+    IExecutionInfoLocation location = countingReads(fakeLocation(executions, Map.of()), reads);
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root), null, null, (name, action) -> action.apply(location));
+
+    Map<String, Object> history = repository.history("local", null, null, null, null, 0, 10);
+    assertEquals(List.of("run"), executionIds(history));
+    assertEquals(true, history.get("scan_truncated"));
+    assertEquals(false, history.get("count_complete"));
+    assertTrue(reads.get() <= HopExecutionRepository.MAX_HISTORY_SCAN + 5, "reads: " + reads.get());
+  }
+
+  @Test
   void enforcesNativeExecutionBounds() throws Exception {
     Path root = Files.createTempDirectory("hop-mcp-execution-bounds").toRealPath();
     HopExecutionRepository repository =
@@ -330,6 +462,24 @@ class HopExecutionRepositoryTest {
     assertTrue(validation.valid(), tool + ": " + validation.errorMessage());
   }
 
+  private static List<Object> executionIds(Map<String, Object> history) {
+    return ((List<?>) history.get("executions"))
+        .stream().<Object>map(row -> ((Map<?, ?>) row).get("execution_id")).toList();
+  }
+
+  private static IExecutionInfoLocation countingReads(
+      IExecutionInfoLocation location, AtomicInteger reads) {
+    return (IExecutionInfoLocation)
+        Proxy.newProxyInstance(
+            IExecutionInfoLocation.class.getClassLoader(),
+            new Class<?>[] {IExecutionInfoLocation.class},
+            (proxy, method, args) -> {
+              if (method.getName().equals("getExecution")
+                  || method.getName().equals("getExecutionState")) reads.incrementAndGet();
+              return method.invoke(location, args);
+            });
+  }
+
   private static Execution execution(String id, String filename, String parentId, long start) {
     Execution execution = new Execution();
     execution.setId(id);
@@ -371,7 +521,14 @@ class HopExecutionRepositoryTest {
             new Class<?>[] {IExecutionInfoLocation.class},
             (proxy, method, args) -> {
               String name = method.getName();
-              if (name.equals("getExecutionIds")) return List.copyOf(executions.keySet());
+              if (name.equals("getExecutionIds")) {
+                boolean includeChildren = (boolean) args[0];
+                return executions.values().stream()
+                    .filter(execution -> includeChildren || execution.getParentId() == null)
+                    .map(Execution::getId)
+                    .limit((int) args[1])
+                    .toList();
+              }
               if (name.equals("getExecution")) return executions.get(String.valueOf(args[0]));
               if (name.equals("getExecutionState")) return states.get(String.valueOf(args[0]));
               if (name.equals("getExecutionData")) return data.get(String.valueOf(args[0]));

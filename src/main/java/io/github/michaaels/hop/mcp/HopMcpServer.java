@@ -540,7 +540,7 @@ final class HopMcpServer implements AutoCloseable {
         a -> service.validate(s(a, "path")));
     add(
         "hop_deep_check",
-        "Run Apache Hop's native checker. Disabled unless hop mcp starts with --allow-deep-check; may access external systems.",
+        "Run Apache Hop's native checker. It can run scripts and Java code in the definition or its nested pipelines and access external systems, so it requires both --allow-deep-check and --allow-execution. Use hop_validate for a check that runs nothing.",
         schema(
             Map.of("path", boundedString(4096, "Project-relative definition path")),
             List.of("path")),
@@ -683,7 +683,7 @@ final class HopMcpServer implements AutoCloseable {
         a -> service.executionStatus(s(a, "operation_id")));
     add(
         "hop_execution_history",
-        "Read bounded execution history from a configured native Apache Hop Execution Information Location. Requires --allow-execution because the location may be external.",
+        "Read bounded execution history from a configured native Apache Hop Execution Information Location: top-level runs, newest first. A run launched from another Hop, for example with a remote run configuration, has the parent_id of a launcher that this location did not record. Requires --allow-execution because the location may be external.",
         schema(
             Map.of(
                 "location",
@@ -1057,8 +1057,8 @@ final class HopMcpServer implements AutoCloseable {
     boolean idempotent = true;
     boolean openWorld = false;
     switch (name) {
-      case "hop_deep_check", "hop_test_connection", "hop_schema_compare" -> openWorld = true;
-      case "hop_execute", "hop_start_execution", "hop_test_definition" -> {
+      case "hop_test_connection", "hop_schema_compare" -> openWorld = true;
+      case "hop_deep_check", "hop_execute", "hop_start_execution", "hop_test_definition" -> {
         readOnly = false;
         destructive = true;
         idempotent = false;
