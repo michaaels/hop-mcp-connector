@@ -12,7 +12,7 @@
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <hop.version>2.20.0</hop.version>
-    <mcp.version>2.2.0</mcp.version>
+    <mcp.version>2.2.1</mcp.version>
     <jakarta.servlet.version>6.1.0</jakarta.servlet.version>
     <tomcat.version>11.0.29</tomcat.version>
     <junit.version>6.1.3</junit.version>
@@ -35,7 +35,7 @@
     </dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>${junit.version}</version><scope>test</scope></dependency>
     <dependency><groupId>jakarta.servlet</groupId><artifactId>jakarta.servlet-api</artifactId><version>${jakarta.servlet.version}</version><scope>provided</scope></dependency>
-    <dependency><groupId>org.eclipse.rap</groupId><artifactId>org.eclipse.rap.rwt</artifactId><version>4.8.0</version><scope>provided</scope></dependency>
+    <dependency><groupId>org.eclipse.rap</groupId><artifactId>org.eclipse.rap.rwt</artifactId><version>4.9.0</version><scope>provided</scope></dependency>
     <dependency><groupId>org.apache.tomcat.embed</groupId><artifactId>tomcat-embed-core</artifactId><version>${tomcat.version}</version><scope>test</scope></dependency>
     <dependency><groupId>org.apache.hop</groupId><artifactId>hop-transform-watchfiles</artifactId><version>${hop.version}</version><scope>test</scope></dependency>
     <dependency><groupId>org.apache.hop</groupId><artifactId>hop-transform-openformula</artifactId><version>${hop.version}</version><scope>test</scope></dependency>
