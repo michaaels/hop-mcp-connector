@@ -368,6 +368,30 @@ final class ProjectFiles {
       throw new IllegalArgumentException("limit must be between 1 and " + MAX_STRUCTURED_RESULTS);
   }
 
+  /** Creates a folder of the project and its missing parents, without following links. */
+  void createFolder(String relative) throws IOException {
+    Path folder = root.resolve(relative).normalize();
+    rejectInternalPath(folder);
+    if (!folder.startsWith(root))
+      throw McpException.security(
+          "PATH_OUTSIDE_PROJECT", "Path must remain under the configured project root.");
+    Path current = root;
+    for (Path part : root.relativize(folder)) {
+      if (part.toString().isEmpty()) continue;
+      current = current.resolve(part);
+      if (!Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+        try {
+          Files.createDirectory(current);
+        } catch (java.nio.file.FileAlreadyExistsException created) {
+          // Another process created it meanwhile; it is checked below like any other.
+        }
+      }
+      if (!Files.isDirectory(current, LinkOption.NOFOLLOW_LINKS))
+        throw new IOException("Not a folder: " + relative(current));
+      requirePublicPath(current.toRealPath());
+    }
+  }
+
   Path resolveForWrite(String relative) throws IOException {
     if (relative == null || relative.isBlank())
       throw new IllegalArgumentException("path is required");

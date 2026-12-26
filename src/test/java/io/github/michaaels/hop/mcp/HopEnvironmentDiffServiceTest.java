@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.modelcontextprotocol.json.schema.jackson3.JacksonJsonSchemaValidatorSupplier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -58,6 +59,11 @@ class HopEnvironmentDiffServiceTest {
     assertTrue(String.valueOf(result.get("variables_changed")).contains(SensitiveData.REDACTED));
     assertTrue((Boolean) result.get("redaction_applied"));
     assertTrue((Boolean) result.get("comparison_complete"));
+    var validation =
+        new JacksonJsonSchemaValidatorSupplier()
+            .get()
+            .validate(HopMcpServer.outputSchemaFor("hop_environment_diff"), result);
+    assertTrue(validation.valid(), validation.errorMessage());
   }
 
   @Test

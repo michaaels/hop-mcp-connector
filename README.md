@@ -29,7 +29,11 @@ create pipelines and workflows, and work in the editor you already know.
 - **Watch changes take shape.** Open changes in Hop and follow guided
   construction, with pause, adjustable speed, and instant application.
 - **Review and diagnose.** Validate flow structure and, with the required
-  permissions, run local flows and inspect execution status and logs.
+  permissions, run flows and inspect their status, audit, and logs.
+- **Use a remote Hop Server.** Set up the server, its run configurations, and
+  its audit from your PC, run flows there, and find out what failed.
+- **Connect databases.** Create, test, and correct connections. Passwords
+  stay in Hop variables.
 - **Review before saving.** Preview changes and use protected backups
   and rollback for applied modifications.
 
@@ -60,6 +64,9 @@ deep checks disabled.
 
 > Connect to my Hop Web window using the link I copied with Connect Agent.
 
+> Set up the Hop Server on my mini laptop, run this workflow there, and tell
+> me what failed.
+
 Available features depend on the plugins installed in Hop, the properties
 they expose, and the permissions you enable.
 
@@ -68,7 +75,7 @@ they expose, and the permissions you enable.
 You need **Apache Hop 2.20.x**, **Java 21**, and an MCP-compatible client.
 
 1. Download the plugin ZIP from [Releases](https://github.com/michaaels/hop-mcp-connector/releases/latest)
-   or build `target/hop-mcp-connector-2.6.1.zip` with `mvn -B clean verify`.
+   or build `target/hop-mcp-connector-2.7.0.zip` with `mvn -B clean verify`.
 2. Close Hop and the MCP process. For Web, stop Tomcat before replacing
    the plugin. Extract the ZIP into your Hop installation root:
    it will create `plugins/misc/hop-mcp-connector/`.
@@ -86,7 +93,7 @@ To allow creating and editing flows:
 hop mcp --root /path/to/project --allow-mutation
 ```
 
-On Windows, use `C:\hop\hop.bat`; on Linux, `/opt/hop/hop.sh`.
+On Windows, use `C:\hop\hop.bat`; on Linux, `/opt/hop/hop`.
 The client must start the process and communicate over STDIO.
 
 <details>
@@ -124,7 +131,9 @@ Local MCP starts with inspection enabled. Allow only what you need:
 | --- | --- |
 | `--allow-mutation` | Create and edit pipelines and workflows. |
 | `--allow-execution` | Run flows and inspect their execution. |
-| `--allow-deep-check` | Test connections and compare table schemas, which contact external systems. With `--allow-execution`, also Hop's native deep check, which can run code in the definition. |
+| `--allow-deep-check` | Test databases, Hop servers, and audit locations, and compare table schemas, which contact external systems. With `--allow-execution`, also Hop's native deep check, which can run code in the definition. |
+| `--allow-metadata-mutation` | Create and change Hop servers, run configurations, audit locations, data profiles, and database connections. |
+| `--allow-remote-execution` | Use the project's Hop servers: with `--allow-execution`, run flows there; with `--allow-metadata-mutation`, set up their audit. |
 
 Changes use Hop's native objects, with preview, file-version checks,
 reload, and rollback. Live Sync protects tabs with unsaved changes.
@@ -135,6 +144,7 @@ Reads and responses are bounded and redact recognized sensitive values.
 Some detailed guides are currently available in Spanish.
 
 [Technical reference and tools](docs/reference.md)
+· [Remote Hop Server](docs/remote-hop-server.md)
 · [Live Sync indicator](docs/live-sync-indicator.md)
 · [Web sessions](docs/web-agent-sessions.md)
 · [Hop 2.20 coverage and limits](docs/hop-2.20-coverage-2026-11-13.md)

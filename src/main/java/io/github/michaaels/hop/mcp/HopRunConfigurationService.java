@@ -16,6 +16,7 @@ import org.apache.hop.metadata.api.IHopMetadataProvider;
 import org.apache.hop.metadata.api.IHopMetadataSerializer;
 import org.apache.hop.pipeline.config.IPipelineEngineRunConfiguration;
 import org.apache.hop.pipeline.config.PipelineRunConfiguration;
+import org.apache.hop.server.IRemoteCapableRunConfiguration;
 import org.apache.hop.workflow.config.IWorkflowEngineRunConfiguration;
 import org.apache.hop.workflow.config.WorkflowRunConfiguration;
 
@@ -82,19 +83,21 @@ final class HopRunConfigurationService {
         engine(
             engine == null ? null : engine.getEnginePluginId(),
             engine == null ? null : engine.getEnginePluginName());
-    return result(
-        "pipeline",
-        configuration.getName(),
-        path,
-        name,
-        configuration.getDescription(),
-        configuration.getExecutionInfoLocationName(),
-        configuration.getExecutionDataProfileName(),
-        configuration.isDefaultSelection(),
-        engineResult,
-        parameters,
-        resolvedVariables,
-        unresolved);
+    Map<String, Object> result =
+        result(
+            "pipeline",
+            configuration.getName(),
+            path,
+            name,
+            configuration.getDescription(),
+            configuration.getExecutionInfoLocationName(),
+            configuration.getExecutionDataProfileName(),
+            configuration.isDefaultSelection(),
+            engineResult,
+            parameters,
+            resolvedVariables,
+            unresolved);
+    return withRemote(result, "pipeline", engine);
   }
 
   private Map<String, Object> resolveWorkflow(
@@ -105,21 +108,36 @@ final class HopRunConfigurationService {
     if (configuration == null) throw notFound();
 
     IWorkflowEngineRunConfiguration engine = configuration.getEngineRunConfiguration();
-    return result(
-        "workflow",
-        configuration.getName(),
-        path,
-        name,
-        configuration.getDescription(),
-        configuration.getExecutionInfoLocationName(),
-        "",
-        configuration.isDefaultSelection(),
-        engine(
-            engine == null ? null : engine.getEnginePluginId(),
-            engine == null ? null : engine.getEnginePluginName()),
-        parameters,
-        List.of(),
-        List.of());
+    Map<String, Object> result =
+        result(
+            "workflow",
+            configuration.getName(),
+            path,
+            name,
+            configuration.getDescription(),
+            configuration.getExecutionInfoLocationName(),
+            "",
+            configuration.isDefaultSelection(),
+            engine(
+                engine == null ? null : engine.getEnginePluginId(),
+                engine == null ? null : engine.getEnginePluginName()),
+            parameters,
+            List.of(),
+            List.of());
+    return withRemote(result, "workflow", engine);
+  }
+
+  /** Adds what a run on a Hop server needs, and what is missing for it. */
+  private Map<String, Object> withRemote(Map<String, Object> result, String kind, Object engine)
+      throws Exception {
+    if (engine instanceof IRemoteCapableRunConfiguration remote) {
+      result.put(
+          "remote",
+          HopRemoteSetup.of(
+                  kind, remote, metadataProvider, variables == null ? new Variables() : variables)
+              .toMap());
+    }
+    return result;
   }
 
   private void addVariable(

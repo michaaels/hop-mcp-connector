@@ -910,8 +910,220 @@ class HopMcpServerStdioTest {
       assertFalse(tools.contains("hop_data_profile"), tools);
       assertFalse(tools.contains("hop_component_schema"), tools);
       assertFalse(tools.contains("hop_mutate_definition"), tools);
+      assertFalse(tools.contains("hop_execution_log"), tools);
+      assertFalse(tools.contains("hop_metadata_schema"), tools);
+      assertFalse(tools.contains("hop_mutate_metadata"), tools);
+      assertFalse(tools.contains("hop_rollback_mutation"), tools);
       assertFalse(tools.contains("hop_web_request"), tools);
       clientOutput.close();
+      server.awaitEof();
+    }
+  }
+
+  @Test
+  void announcesMetadataAndServerToolsOnlyWithTheirPermissions() throws Exception {
+    String metadata =
+        announcedTools(new HopMcpPermissions(false, false, false, false, true, false));
+    assertTrue(metadata.contains("hop_metadata_schema"), metadata);
+    assertTrue(metadata.contains("\"hop_rollback_mutation\""), metadata);
+    assertFalse(metadata.contains("\"hop_mutate_definition\""), metadata);
+    assertFalse(metadata.contains("\"hop_execute\""), metadata);
+    assertFalse(metadata.contains("\"hop_test_connection\""), metadata);
+    assertFalse(inputProperties(metadata, "hop_mutate_metadata").containsKey("server"));
+    assertEquals(false, annotations(metadata, "hop_mutate_metadata").get("readOnlyHint"));
+    assertEquals(true, annotations(metadata, "hop_mutate_metadata").get("destructiveHint"));
+    assertEquals(false, annotations(metadata, "hop_mutate_metadata").get("openWorldHint"));
+    assertEquals(true, annotations(metadata, "hop_metadata_schema").get("readOnlyHint"));
+
+    String onServers =
+        announcedTools(new HopMcpPermissions(false, false, false, false, true, true));
+    assertTrue(inputProperties(onServers, "hop_mutate_metadata").containsKey("server"));
+    assertEquals(true, annotations(onServers, "hop_mutate_metadata").get("openWorldHint"));
+
+    // Using a server is not a permission to run or to write on its own.
+    String readOnly =
+        announcedTools(new HopMcpPermissions(false, false, false, false, false, false));
+    assertEquals(
+        readOnly, announcedTools(new HopMcpPermissions(false, false, false, false, false, true)));
+
+    String local = announcedTools(new HopMcpPermissions(false, true, false, false, false, false));
+    assertTrue(local.contains("Execute one local pipeline/workflow"), local);
+    assertTrue(inputProperties(local, "hop_execute").containsKey("log_level"));
+    assertTrue(local.contains("\"hop_execution_log\""), local);
+  }
+
+  @Test
+  void configuresRunsAndAuditsOnAHopServerWithinTheAnnouncedSchemas(@TempDir Path serverHome)
+      throws Exception {
+    project = project.toRealPath();
+    Variables variables = new Variables();
+    variables.setVariable("PROJECT_HOME", project.toString());
+    variables.setVariable("SERVER_PASSWORD", HopServerFixture.PASSWORD);
+    try (HopServerFixture hopServer = new HopServerFixture(serverHome);
+        TestPipe toServer = TestPipe.open();
+        TestPipe toClient = TestPipe.open();
+        ResponsePump responses = new ResponsePump(toClient.input(), toClient.output());
+        PrintWriter requests = new PrintWriter(toServer.output(), true, StandardCharsets.UTF_8);
+        HopMcpServer server =
+            new HopMcpServer(
+                new HopMcpService(
+                    new ProjectFiles(project),
+                    variables,
+                    HopServerFixture.provider(project.resolve("metadata"), variables),
+                    new HopMcpPermissions(true, true, true, false, true, true),
+                    null,
+                    HopSemanticEventSink.NONE),
+                toServer.input(),
+                toClient.output())) {
+      requests.println(
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"remote-test\",\"version\":\"1\"}}}");
+      String initialized = responses.readResponse();
+      assertTrue(initialized.contains("remote-location audit"), initialized);
+      requests.println(
+          "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}");
+      requests.println("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
+      String tools = responses.readResponse();
+      assertTrue(tools.getBytes(StandardCharsets.UTF_8).length <= 512 * 1024);
+      ToolCalls calls = new ToolCalls(requests, responses, extractOutputSchemas(tools));
+
+      for (HopMetadataAuthoring.Type type : HopMetadataAuthoring.Type.values()) {
+        Map<String, Object> schema = calls.ok("hop_metadata_schema", Map.of("type", type.key));
+        for (Object plugin : (List<?>) schema.get("plugins")) {
+          calls.ok(
+              "hop_metadata_schema",
+              Map.of("type", type.key, "plugin_id", objectValue(plugin).get("id")));
+        }
+      }
+      calls.failure(
+          "hop_metadata_schema", Map.of("type", "rdbms", "plugin_id", "GENERIC"), "plugin_id must");
+
+      Map<String, Object> created =
+          calls.ok(
+              "hop_mutate_metadata",
+              metadata("server", "mini", hopServer.asMetadata("${SERVER_PASSWORD}"), true));
+      assertEquals(List.of(), created.get("unresolved_variables"));
+      calls.failure(
+          "hop_mutate_metadata",
+          metadata("server", "mini", hopServer.asMetadata("a-literal-password"), false),
+          "METADATA_INVALID");
+      Map<String, Object> onServer =
+          Map.of(
+              "engineRunConfiguration",
+              Map.of("Local", Map.of()),
+              "executionInfoLocationName",
+              "audit");
+      calls.ok(
+          "hop_mutate_metadata",
+          metadata("execution-info-location", "audit", hopServer.folder("audit"), true));
+      calls.ok(
+          "hop_mutate_metadata",
+          metadata("pipeline-run-configuration", "on server", onServer, true));
+      calls.ok(
+          "hop_mutate_metadata",
+          metadata(
+              "pipeline-run-configuration",
+              "remote",
+              Map.of(
+                  "engineRunConfiguration",
+                  Map.of("Remote", Map.of("hop_server", "mini", "run_config", "on server"))),
+              true));
+      Map<String, Object> remoteAudit =
+          calls.ok(
+              "hop_mutate_metadata",
+              metadata(
+                  "execution-info-location",
+                  "remote audit",
+                  Map.of(
+                      "executionInfoLocation",
+                      Map.of("remote-location", Map.of("server", "mini", "location", "audit"))),
+                  true));
+      assertEquals(
+          "failure",
+          calls
+              .ok(
+                  "hop_test_connection",
+                  Map.of("type", "execution-info-location", "name", "remote audit"))
+              .get("status"));
+      Map<String, Object> writeOnServer =
+          new java.util.LinkedHashMap<>(
+              metadata("execution-info-location", "audit", hopServer.folder("audit"), true));
+      writeOnServer.put("server", "mini");
+      Map<String, Object> written = calls.ok("hop_mutate_metadata", writeOnServer);
+      assertEquals("mini", written.get("server"));
+      for (Map<String, Object> target :
+          List.<Map<String, Object>>of(
+              Map.of("type", "server", "name", "mini"),
+              Map.of("type", "execution-info-location", "name", "remote audit"))) {
+        assertEquals("success", calls.ok("hop_test_connection", target).get("status"));
+      }
+
+      calls.ok(
+          "hop_mutate_definition",
+          Map.of(
+              "path",
+              "rows.hpl",
+              "operations",
+              List.of(
+                  Map.of(
+                      "operation", "add_component", "plugin_id", "RowGenerator", "name", "Rows")),
+              "apply",
+              true));
+      Map<String, Object> resolved =
+          calls.ok(
+              "hop_resolve_configuration",
+              Map.of("path", "rows.hpl", "run_configuration", "remote"));
+      assertEquals(true, objectValue(resolved.get("remote")).get("can_read_audit"));
+      Map<String, Object> run =
+          calls.ok(
+              "hop_execute",
+              Map.of("path", "rows.hpl", "run_configuration", "remote", "log_level", "detailed"));
+      assertEquals(true, run.get("ok"), run::toString);
+      Map<String, Object> remote = objectValue(run.get("remote"));
+      Map<String, Object> audited =
+          Map.of(
+              "location",
+              remote.get("audit_location"),
+              "execution_id",
+              remote.get("audit_execution_id"));
+      Map<String, Object> log = calls.ok("hop_execution_log", audited);
+      assertTrue(((String) log.get("text")).contains("Rows.0"), log::toString);
+      for (String tool :
+          List.of(
+              "hop_execution_detail",
+              "hop_execution_children",
+              "hop_execution_metrics",
+              "hop_diagnose_execution")) calls.ok(tool, audited);
+      calls.ok("hop_execution_history", Map.of("location", "remote audit"));
+
+      Map<String, Object> started =
+          calls.ok(
+              "hop_start_execution", Map.of("path", "rows.hpl", "run_configuration", "remote"));
+      Map<String, Object> operation = Map.of("operation_id", started.get("operation_id"));
+      Map<String, Object> status = Map.of();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+      while ("running".equals(status.getOrDefault("state", "running"))
+          && System.nanoTime() < deadline) {
+        Thread.sleep(100);
+        status = calls.ok("hop_execution_status", operation);
+      }
+      assertEquals("completed", status.get("state"), status::toString);
+      assertFalse(((String) status.get("server_object_id")).isEmpty());
+
+      for (Map<String, Object> change : List.of(written, remoteAudit)) {
+        Map<String, Object> undone =
+            calls.ok(
+                "hop_rollback_mutation",
+                Map.of(
+                    "transaction_id",
+                    change.get("transaction_id"),
+                    "expected_sha256",
+                    change.get("new_sha256")));
+        assertEquals(true, undone.get("rolled_back"));
+      }
+      assertEquals(null, hopServer.auditFolder("audit"));
+      assertFalse(
+          Files.exists(project.resolve("metadata/execution-info-location/remote audit.json")));
+      toServer.output().close();
       server.awaitEof();
     }
   }
@@ -1075,6 +1287,90 @@ class HopMcpServerStdioTest {
       }
     } finally {
       web.stop(0);
+    }
+  }
+
+  private static Map<String, Object> metadata(
+      String type, String name, Map<String, Object> object, boolean apply) {
+    return Map.of("type", type, "name", name, "object", object, "apply", apply);
+  }
+
+  /** The tools that a client sees with some permissions. */
+  private String announcedTools(HopMcpPermissions permissions) throws Exception {
+    try (TestPipe toServer = TestPipe.open();
+        TestPipe toClient = TestPipe.open();
+        ResponsePump responses = new ResponsePump(toClient.input(), toClient.output());
+        PrintWriter requests = new PrintWriter(toServer.output(), true, StandardCharsets.UTF_8);
+        HopMcpServer server =
+            new HopMcpServer(
+                new HopMcpService(
+                    new ProjectFiles(project),
+                    new Variables(),
+                    new MemoryMetadataProvider(),
+                    permissions,
+                    null,
+                    HopSemanticEventSink.NONE),
+                toServer.input(),
+                toClient.output())) {
+      requests.println(
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"permissions-test\",\"version\":\"1\"}}}");
+      assertResponseId(responses.readResponse(), 1);
+      requests.println(
+          "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}");
+      requests.println("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
+      String tools = responses.readResponse();
+      assertResponseId(tools, 2);
+      toServer.output().close();
+      server.awaitEof();
+      return tools;
+    }
+  }
+
+  private static Map<String, Object> inputProperties(String response, String toolName)
+      throws Exception {
+    for (Object toolValue :
+        (List<?>) objectValue(parseObject(response).get("result")).get("tools")) {
+      Map<String, Object> tool = objectValue(toolValue);
+      if (toolName.equals(tool.get("name"))) {
+        return objectValue(objectValue(tool.get("inputSchema")).get("properties"));
+      }
+    }
+    throw new AssertionError("Tool was not announced: " + toolName);
+  }
+
+  /** Calls tools in order and checks every answer against the schema that was announced. */
+  private static final class ToolCalls {
+    private final PrintWriter requests;
+    private final ResponsePump responses;
+    private final Map<String, Map<String, Object>> schemas;
+    private int id = 1_000;
+
+    private ToolCalls(
+        PrintWriter requests, ResponsePump responses, Map<String, Map<String, Object>> schemas) {
+      this.requests = requests;
+      this.responses = responses;
+      this.schemas = schemas;
+    }
+
+    private Map<String, Object> ok(String tool, Map<String, Object> arguments) throws Exception {
+      String response = send(tool, arguments);
+      assertSuccessfulToolResponse(response, id);
+      return objectValue(objectValue(parseObject(response).get("result")).get("structuredContent"));
+    }
+
+    private void failure(String tool, Map<String, Object> arguments, String expected)
+        throws Exception {
+      String response = send(tool, arguments);
+      assertTrue(response.contains("\"isError\":true"), response);
+      assertTrue(response.contains(expected), response);
+    }
+
+    private String send(String tool, Map<String, Object> arguments) throws Exception {
+      requests.println(toolCall(++id, tool, JsonUtil.toJson(arguments)));
+      String response = responses.readResponse();
+      assertResponseId(response, id);
+      assertStructuredOutputConforms(response, tool, schemas);
+      return response;
     }
   }
 

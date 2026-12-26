@@ -17,6 +17,7 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -111,6 +112,35 @@ class HopMcpCommandTest {
       System.setErr(previousErr);
       HopLogStore.OriginalSystemOut = previousHopOut;
       HopLogStore.OriginalSystemErr = previousHopErr;
+      if (previousRuntime == null) System.clearProperty(Const.HOP_PLATFORM_RUNTIME);
+      else System.setProperty(Const.HOP_PLATFORM_RUNTIME, previousRuntime);
+    }
+  }
+
+  @Test
+  void remoteWebModeRefusesEveryLocalPermission() throws Exception {
+    PrintStream previousOut = System.out;
+    PrintStream previousHopOut = HopLogStore.OriginalSystemOut;
+    String previousRuntime = System.getProperty(Const.HOP_PLATFORM_RUNTIME);
+    try {
+      for (String permission :
+          List.of(
+              "--allow-deep-check",
+              "--allow-execution",
+              "--allow-mutation",
+              "--allow-metadata-mutation",
+              "--allow-remote-execution",
+              "--allow-web-api")) {
+        HopMcpCommand command = new HopMcpCommand();
+        CommandLine cli = new CommandLine(command);
+        command.initialize(cli, new Variables(), null);
+        cli.parseArgs("--remote-ui", permission);
+        RuntimeException refused = assertThrows(RuntimeException.class, command::run, permission);
+        assertTrue(refused.getMessage().contains("local permission flags"), refused.getMessage());
+      }
+    } finally {
+      System.setOut(previousOut);
+      HopLogStore.OriginalSystemOut = previousHopOut;
       if (previousRuntime == null) System.clearProperty(Const.HOP_PLATFORM_RUNTIME);
       else System.setProperty(Const.HOP_PLATFORM_RUNTIME, previousRuntime);
     }

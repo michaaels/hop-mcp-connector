@@ -28,6 +28,9 @@ final class HopMcpServer implements AutoCloseable {
       "Apache Hop project analysis with explicitly authorized local execution and native semantic mutation. Mutations use preview, SHA-256 preconditions, protected backups, atomic filesystem replacement when supported (with a safe replace fallback), native reload validation and rollback."
           + HopAuthoringGuidance.INSTRUCTIONS;
 
+  private static final String METADATA_INSTRUCTIONS =
+      " To run on a Hop server, define with hop_mutate_metadata: the server; an audit location that the server writes; a Local run configuration that uses that location; a Remote run configuration that names the server and the Local one; and a remote-location audit that reads the server's location from here. Write that audit location on the server too, with the server parameter. hop_resolve_configuration shows what is missing and hop_test_connection checks each piece. Give passwords only as variables such as ${DB_PASSWORD}, and tell the user which variables to define.";
+
   @FunctionalInterface
   interface SpecificationFactory {
     McpServer.SyncSpecification<?> create(
@@ -117,7 +120,7 @@ final class HopMcpServer implements AutoCloseable {
               .jsonSchemaValidator(validator)
               .serverInfo("hop-mcp-connector", HopMcpVersion.current())
               .capabilities(capabilities)
-              .instructions(SERVER_INSTRUCTIONS)
+              .instructions(instructions())
               .tools(toolSpecifications)
               .build();
     } else {
@@ -136,11 +139,17 @@ final class HopMcpServer implements AutoCloseable {
               .jsonSchemaValidator(validator)
               .serverInfo("hop-mcp-connector", HopMcpVersion.current())
               .capabilities(capabilities)
-              .instructions(SERVER_INSTRUCTIONS)
+              .instructions(instructions())
               .immediateExecution(true)
               .tools(httpTools)
               .build();
     }
+  }
+
+  private String instructions() {
+    return service.isToolEnabled("hop_mutate_metadata")
+        ? SERVER_INSTRUCTIONS + METADATA_INSTRUCTIONS
+        : SERVER_INSTRUCTIONS;
   }
 
   private void registerTools() {
@@ -267,14 +276,42 @@ final class HopMcpServer implements AutoCloseable {
             service.metadataDependencies(
                 s(a, "type"), s(a, "name"), iDefault(a, "offset", 0), iDefault(a, "limit", 50)));
     add(
-        "hop_test_connection",
-        "Test one native Apache Hop RDBMS connection with a bounded timeout. Requires --allow-deep-check and may contact an external system.",
+        "hop_metadata_schema",
+        "Describe what can be set in a server, run configuration, audit location, data profile or database connection (rdbms), with the plugins to choose from and an example. Give plugin_id, such as Remote, remote-location or POSTGRESQL, to see its properties.",
         schema(
             Map.of(
                 "type",
-                enumStr("rdbms"),
+                enumStr(HopMetadataAuthoring.Type.keys().toArray(String[]::new)),
+                "plugin_id",
+                boundedString(
+                    HopComponentAuthoring.MAX_PLUGIN_ID_LENGTH,
+                    "Optional engine, location, sampler or database type")),
+            List.of("type")),
+        a -> service.metadataSchema(s(a, "type"), sDefault(a, "plugin_id", null)));
+    add(
+        "hop_mutate_metadata",
+        "Preview, create or change one of the metadata objects that hop_metadata_schema describes. object holds only what changes, in the shape Hop stores. A password only takes a variable such as ${DB_PASSWORD}. To change an existing object, apply=true needs expected_sha256; undo with hop_rollback_mutation.",
+        metadataMutationInputSchema(),
+        a ->
+            service.mutateMetadata(
+                s(a, "type"),
+                s(a, "name"),
+                object(a.get("object"), "object"),
+                sDefault(a, "expected_sha256", null),
+                boolValue(a.get("apply")),
+                sDefault(a, "server", null)));
+    add(
+        "hop_test_connection",
+        "Test a database connection (rdbms), a Hop server or an audit location (execution-info-location) with a bounded timeout. A failure comes with a hint that says what to change. Requires --allow-deep-check and may contact an external system.",
+        schema(
+            Map.of(
+                "type",
+                enumStr(
+                    HopConnectionService.DATABASE,
+                    HopConnectionService.SERVER,
+                    HopConnectionService.AUDIT),
                 "name",
-                boundedString(HopConnectionService.MAX_NAME_LENGTH, "RDBMS metadata object name"),
+                boundedString(HopConnectionService.MAX_NAME_LENGTH, "Metadata object name"),
                 "timeout_seconds",
                 boundedInteger(
                     1,
@@ -555,9 +592,9 @@ final class HopMcpServer implements AutoCloseable {
                 "deep_check",
                 bool("Run the opt-in native Hop checker, default false"),
                 "execute",
-                bool("Execute locally only after requested validation phases pass, default false"),
+                bool("Execute only after requested validation phases pass, default false"),
                 "run_configuration",
-                boundedString(256, "Local run configuration name, default local"),
+                boundedString(256, runConfigurationHelp()),
                 "parameters",
                 stringMapSchema("Optional named parameter values"),
                 "timeout_seconds",
@@ -636,44 +673,54 @@ final class HopMcpServer implements AutoCloseable {
         a -> service.dependencies(s(a, "path")));
     add(
         "hop_execute",
-        "Execute one local pipeline/workflow with a bounded timeout. Disabled unless started with --allow-execution.",
+        service.usesHopServers()
+            ? "Execute one pipeline/workflow with a bounded timeout, here or, with a Remote run configuration, on its Hop server. A remote result names its audit record; read the complete log with hop_execution_log."
+            : "Execute one local pipeline/workflow with a bounded timeout. Disabled unless started with --allow-execution.",
         schema(
             Map.of(
                 "path",
                 boundedString(4096, "Project-relative .hpl/.hwf path"),
                 "run_configuration",
-                boundedString(256, "Local run configuration name, default local"),
+                boundedString(256, runConfigurationHelp()),
                 "parameters",
                 stringMapSchema("Optional named parameter values"),
                 "timeout_seconds",
-                executionTimeout("Maximum execution time in seconds, default 120")),
+                executionTimeout("Maximum execution time in seconds, default 120"),
+                "log_level",
+                enumStr(HopMcpService.LOG_LEVELS.toArray(String[]::new))),
             List.of("path")),
         a ->
             service.execute(
                 s(a, "path"),
                 sDefault(a, "run_configuration", "local"),
                 stringMap(a.get("parameters"), "parameters"),
-                iDefault(a, "timeout_seconds", 120)));
+                iDefault(a, "timeout_seconds", 120),
+                sDefault(a, "log_level", null)));
     add(
         "hop_start_execution",
-        "Start a bounded local pipeline/workflow execution asynchronously.",
+        service.usesHopServers()
+            ? "Start a bounded pipeline/workflow execution asynchronously, here or on the Hop server of a Remote run configuration. It ends with this session."
+            : "Start a bounded local pipeline/workflow execution asynchronously.",
         schema(
             Map.of(
                 "path",
                 boundedString(4096, "Project-relative .hpl/.hwf path"),
                 "run_configuration",
-                boundedString(256, "Local run configuration name, default local"),
+                boundedString(256, runConfigurationHelp()),
                 "parameters",
                 stringMapSchema("Optional named parameter values"),
                 "timeout_seconds",
-                executionTimeout("Maximum execution time in seconds, default 120")),
+                executionTimeout("Maximum execution time in seconds, default 120"),
+                "log_level",
+                enumStr(HopMcpService.LOG_LEVELS.toArray(String[]::new))),
             List.of("path")),
         a ->
             service.startExecution(
                 s(a, "path"),
                 sDefault(a, "run_configuration", "local"),
                 stringMap(a.get("parameters"), "parameters"),
-                iDefault(a, "timeout_seconds", 120)));
+                iDefault(a, "timeout_seconds", 120),
+                sDefault(a, "log_level", null)));
     add(
         "hop_execution_status",
         "Get the state and result of an asynchronous execution.",
@@ -699,10 +746,12 @@ final class HopMcpServer implements AutoCloseable {
                     "running",
                     "finished",
                     "failed",
+                    "stopped",
                     "unknown",
                     "RUNNING",
                     "FINISHED",
                     "FAILED",
+                    "STOPPED",
                     "UNKNOWN"),
                 "from_epoch_ms",
                 boundedInteger(0, Long.MAX_VALUE, "Optional inclusive execution start lower bound"),
@@ -726,7 +775,7 @@ final class HopMcpServer implements AutoCloseable {
                 iDefault(a, "limit", 50)));
     add(
         "hop_execution_detail",
-        "Read one execution and its bounded native state, without loading large logging text.",
+        "Read one execution and its bounded native state. Read its log with hop_execution_log when logging_available is true.",
         schema(
             Map.of(
                 "location",
@@ -737,6 +786,34 @@ final class HopMcpServer implements AutoCloseable {
                 boundedString(256, "Native Hop execution ID")),
             List.of("location", "execution_id")),
         a -> service.executionDetail(s(a, "location"), s(a, "execution_id")));
+    add(
+        "hop_execution_log",
+        "Read the log stored with one execution, redacted, also when it ran on a Hop server. Without offset it returns the end of the log; follow next_offset to read on.",
+        schema(
+            Map.of(
+                "location",
+                boundedString(
+                    HopExecutionRepository.MAX_LOCATION_LENGTH,
+                    "Native Execution Information Location metadata name"),
+                "execution_id",
+                boundedString(256, "Native Hop execution ID"),
+                "offset",
+                boundedInteger(
+                    0,
+                    ProjectFiles.MAX_REDACTED_FILE_BYTES,
+                    "UTF-8 byte offset into the redacted log; 0 is its start"),
+                "max_bytes",
+                boundedInteger(
+                    4,
+                    HopExecutionRepository.MAX_LOG_CHUNK_BYTES,
+                    "Maximum chunk bytes, default 16384")),
+            List.of("location", "execution_id")),
+        a ->
+            service.executionLog(
+                s(a, "location"),
+                s(a, "execution_id"),
+                longDefault(a, "offset"),
+                iDefault(a, "max_bytes", HopExecutionRepository.DEFAULT_LOG_CHUNK_BYTES)));
     add(
         "hop_execution_children",
         "Traverse a bounded native Hop execution tree by parent-child execution IDs.",
@@ -794,9 +871,10 @@ final class HopMcpServer implements AutoCloseable {
                 "include_general",
                 bool("Include general log messages, default true"),
                 "from",
-                logCursor("First log cursor, default last 200"),
+                logCursor("First log cursor; without it, the page ends at to"),
                 "to",
-                logCursor("Last log cursor, default current"),
+                logCursor(
+                    "Last log cursor, default the latest; the from of a page reads the one before"),
                 "max_previous",
                 boundedInteger(
                     1,
@@ -814,7 +892,7 @@ final class HopMcpServer implements AutoCloseable {
                 iDefault(a, "max_previous", 10)));
     add(
         "hop_data_profile",
-        "Read bounded profiling data already stored by a native Hop Execution Information Location; this tool never executes a pipeline or scans an arbitrary source.",
+        "Read the sample rows of a transform already stored by a native Hop Execution Information Location: statistics of those rows and, in measures, what Hop's data profiling sampler measured over every row. stored_fields names the fields that the transform has; without them, the run needed a data profile in its run configuration. This tool never executes a pipeline or scans an arbitrary source.",
         schema(
             Map.of(
                 "location",
@@ -843,7 +921,7 @@ final class HopMcpServer implements AutoCloseable {
         a -> service.stopExecution(s(a, "operation_id")));
     add(
         "hop_logs",
-        "Read a bounded page of redacted events from Hop's logging buffer.",
+        "Read a bounded page of redacted events from the logging buffer of this process: the last ones, or from a cursor on. channel_id selects an execution with everything it started. For the log of a finished or remote execution use hop_execution_log.",
         schema(
             Map.of(
                 "channel_id",
@@ -851,9 +929,10 @@ final class HopMcpServer implements AutoCloseable {
                 "include_general",
                 bool("Include general log messages, default true"),
                 "from",
-                logCursor("First log cursor, default last 200"),
+                logCursor("First log cursor; without it, the page ends at to"),
                 "to",
-                logCursor("Last log cursor, default current")),
+                logCursor(
+                    "Last log cursor, default the latest; the from of a page reads the one before")),
             List.of()),
         a ->
             service.logs(
@@ -943,13 +1022,13 @@ final class HopMcpServer implements AutoCloseable {
                 boolValue(a.get("apply"))));
     add(
         "hop_rollback_mutation",
-        "Rollback an applied native mutation in this MCP session. The current definition SHA-256 is required.",
+        "Rollback an applied native mutation of a definition or metadata object in this MCP session. The current SHA-256 of its file is required.",
         schema(
             Map.of(
                 "transaction_id",
                 boundedString(36, "Mutation transaction ID"),
                 "expected_sha256",
-                boundedString(64, "Current definition SHA-256")),
+                boundedString(64, "Current SHA-256 of the file: new_sha256 of the mutation")),
             List.of("transaction_id", "expected_sha256")),
         a -> service.rollbackMutation(s(a, "transaction_id"), s(a, "expected_sha256")));
     add(
@@ -1011,7 +1090,11 @@ final class HopMcpServer implements AutoCloseable {
                     Map<String, Object> args =
                         request.arguments() == null ? Map.of() : request.arguments();
                     Map<String, Object> data = handler.call(args);
-                    if (!name.equals("hop_read_text") && !name.equals("hop_web_request")) {
+                    // These redact their own content; the metadata schema holds no project data.
+                    if (!name.equals("hop_read_text")
+                        && !name.equals("hop_web_request")
+                        && !name.equals("hop_execution_log")
+                        && !name.equals("hop_metadata_schema")) {
                       data = SensitiveData.redactMap(data);
                     }
                     boolean responseTooLarge = false;
@@ -1051,7 +1134,13 @@ final class HopMcpServer implements AutoCloseable {
     toolSpecifications.add(spec);
   }
 
-  private static McpSchema.ToolAnnotations annotations(String name) {
+  private String runConfigurationHelp() {
+    return service.usesHopServers()
+        ? "Run configuration name with the Local or Remote engine, default local"
+        : "Local run configuration name, default local";
+  }
+
+  private McpSchema.ToolAnnotations annotations(String name) {
     boolean readOnly = true;
     boolean destructive = false;
     boolean idempotent = true;
@@ -1073,7 +1162,10 @@ final class HopMcpServer implements AutoCloseable {
         readOnly = false;
         idempotent = false;
       }
-      case "hop_apply_correction_plan", "hop_mutate_definition", "hop_rollback_mutation" -> {
+      case "hop_apply_correction_plan",
+          "hop_mutate_definition",
+          "hop_mutate_metadata",
+          "hop_rollback_mutation" -> {
         readOnly = false;
         destructive = true;
         idempotent = false;
@@ -1082,6 +1174,10 @@ final class HopMcpServer implements AutoCloseable {
       default -> {
         // Local inspection tools do not change project state or contact external systems.
       }
+    }
+    // With Hop servers allowed, these can change one of them, and not only the project.
+    if (name.equals("hop_mutate_metadata") || name.equals("hop_rollback_mutation")) {
+      openWorld = service.usesHopServers();
     }
     return McpSchema.ToolAnnotations.builder()
         .readOnlyHint(readOnly)
@@ -1114,6 +1210,8 @@ final class HopMcpServer implements AutoCloseable {
           case "hop_metadata_list" -> metadataListOutputSchema();
           case "hop_metadata_get" -> metadataGetOutputSchema();
           case "hop_metadata_dependencies" -> metadataDependenciesOutputSchema();
+          case "hop_metadata_schema" -> metadataSchemaOutputSchema();
+          case "hop_mutate_metadata" -> metadataMutationOutputSchema();
           case "hop_test_connection" -> connectionTestOutputSchema();
           case "hop_schema_compare" -> schemaCompareOutputSchema();
           case "hop_definition_diff" -> definitionDiffOutputSchema();
@@ -1127,6 +1225,7 @@ final class HopMcpServer implements AutoCloseable {
           case "hop_execution_status" -> executionStatusOutputSchema();
           case "hop_execution_history" -> executionHistoryOutputSchema();
           case "hop_execution_detail" -> executionDetailOutputSchema();
+          case "hop_execution_log" -> executionLogOutputSchema();
           case "hop_execution_children" -> executionChildrenOutputSchema();
           case "hop_execution_metrics" -> executionMetricsOutputSchema();
           case "hop_diagnose_execution" -> diagnosisOutputSchema();
@@ -1161,6 +1260,9 @@ final class HopMcpServer implements AutoCloseable {
             "allow_deep_check", bool("Whether native deep checks are authorized"),
             "allow_execution", bool("Whether local execution is authorized"),
             "allow_mutation", bool("Whether semantic mutation is authorized"),
+            "allow_metadata_mutation",
+                bool("Whether server, run, audit and connection metadata can be changed"),
+            "allow_remote_execution", bool("Whether the project's Hop servers can be used"),
             "allow_web_api", bool("Whether Hop Web requests are authorized"),
             "web_api_configured", bool("Whether a Hop Web base URL is configured"),
             "web_api_base", boundedString(2048, "Configured Hop Web base URL"),
@@ -1177,6 +1279,8 @@ final class HopMcpServer implements AutoCloseable {
             "allow_deep_check",
             "allow_execution",
             "allow_mutation",
+            "allow_metadata_mutation",
+            "allow_remote_execution",
             "allow_web_api",
             "web_api_configured",
             "web_api_base",
@@ -1988,12 +2092,157 @@ final class HopMcpServer implements AutoCloseable {
             "used_by"));
   }
 
+  private Map<String, Object> metadataMutationInputSchema() {
+    Map<String, Object> properties =
+        fields(
+            "type", enumStr(HopMetadataAuthoring.Type.keys().toArray(String[]::new)),
+            "name", boundedString(HopMetadataRules.MAX_NAME_LENGTH, "Metadata object name"),
+            "object",
+                Map.of(
+                    "type",
+                    "object",
+                    "description",
+                    "Properties to set, such as {\"engineRunConfiguration\": {\"Remote\": {\"hop_server\": \"HP Mini\"}}}",
+                    "maxProperties",
+                    HopMetadataAuthoring.MAX_PROPERTIES),
+            "expected_sha256",
+                boundedString(64, "old_sha256 of the preview; required to change an object"),
+            "apply", bool("Write the change; default false"));
+    if (service.usesHopServers()) {
+      properties.put(
+          "server",
+          boundedString(
+              HopMetadataRules.MAX_NAME_LENGTH,
+              "Write an execution-info-location on this Hop server instead of the project: the server needs it there to answer hop_execution_history"));
+    }
+    return schema(properties, List.of("type", "name", "object"));
+  }
+
+  private static Map<String, Object> metadataSchemaOutputSchema() {
+    Map<String, Object> property =
+        schema(
+            fields(
+                "key", boundedString(512, "Key in the object"),
+                "description", boundedString(4096, "What it is"),
+                "value_type",
+                    enumStr(
+                        "string",
+                        "integer",
+                        "boolean",
+                        "choice",
+                        "variable",
+                        "reference",
+                        "plugin",
+                        "plugin_list",
+                        "variable_list",
+                        "attributes"),
+                "allowed_values", stringArray(128),
+                "reference", boundedString(64, "Metadata type of the object it names")),
+            List.of("key", "description", "value_type", "allowed_values", "reference"));
+    Map<String, Object> plugin =
+        schema(
+            fields(
+                "id", boundedString(512, "Plugin ID, used as the key of its settings"),
+                "name", boundedString(2048, "Plugin name")),
+            List.of("id", "name"));
+    return toolOutputSchema(
+        fields(
+            "type", enumStr(HopMetadataAuthoring.Type.keys().toArray(String[]::new)),
+            "name", boundedString(1024, "Type name"),
+            "description", boundedString(4096, "Type description"),
+            "properties", arrayOf(property, HopMetadataAuthoring.MAX_PROPERTIES),
+            "plugin_property", boundedString(512, "Property that holds the plugin, if any"),
+            "plugins", arrayOf(plugin, HopMetadataAuthoring.MAX_PLUGINS),
+            "plugin_id", boundedString(512, "Plugin whose properties are listed, if any"),
+            "plugin_properties", arrayOf(property, HopMetadataAuthoring.MAX_PROPERTIES),
+            "jdbc_options",
+                arrayOf(
+                    boundedString(64, "Option for attributes, as EXTRA_OPTION_<type>.<option>"),
+                    HopMetadataRules.JDBC_OPTIONS.size()),
+            "example",
+                Map.of(
+                    "type",
+                    "object",
+                    "description",
+                    "Object to adapt for hop_mutate_metadata",
+                    "maxProperties",
+                    HopMetadataAuthoring.MAX_PROPERTIES)),
+        List.of(
+            "type",
+            "name",
+            "description",
+            "properties",
+            "plugin_property",
+            "plugins",
+            "plugin_id",
+            "plugin_properties",
+            "jdbc_options",
+            "example"));
+  }
+
+  private static Map<String, Object> metadataMutationOutputSchema() {
+    Map<String, Object> change =
+        schema(
+            fields(
+                "property", boundedString(1024, "Property path"),
+                "from", boundedString(HopMetadataAuthoring.MAX_VALUE_LENGTH, "Previous value"),
+                "to", boundedString(HopMetadataAuthoring.MAX_VALUE_LENGTH, "New value")),
+            List.of("property", "from", "to"));
+    return toolOutputSchema(
+        fields(
+            "type", enumStr(HopMetadataAuthoring.Type.keys().toArray(String[]::new)),
+            "name", boundedString(HopMetadataRules.MAX_NAME_LENGTH, "Metadata object name"),
+            "server", boundedString(HopMetadataRules.MAX_NAME_LENGTH, "Hop server that has it"),
+            "path", boundedString(4096, "Project-relative metadata file; empty on a server"),
+            "target_exists", bool("Whether the object existed before"),
+            "preview", bool("Whether this response is preview only"),
+            "applied", bool("Whether the object was written"),
+            "changed", bool("Whether the object differs"),
+            "old_sha256", boundedString(64, "SHA-256 of the current file"),
+            "new_sha256", boundedString(64, "SHA-256 of the proposed file"),
+            "changes", arrayOf(change, HopMetadataAuthoring.MAX_DIFFERENCES),
+            "warnings",
+                arrayOf(
+                    boundedString(1024, "What the object still needs"),
+                    HopMetadataAuthoring.MAX_WARNINGS),
+            "unresolved_variables",
+                arrayOf(
+                    boundedString(128, "Variable without a value in this process"),
+                    HopMetadataAuthoring.MAX_WARNINGS),
+            "native_reload_valid", bool("Whether Hop can load the result"),
+            "backup", enumStr("", "protected"),
+            "transaction_id", boundedString(64, "Rollback transaction ID or empty"),
+            "rollback_available", bool("Whether rollback is available in this session"),
+            "expires_at", boundedString(64, "Rollback expiry time in RFC 3339 format"),
+            "atomic_replace_used", bool("Whether the filesystem supported atomic replacement")),
+        List.of(
+            "type",
+            "name",
+            "path",
+            "target_exists",
+            "preview",
+            "applied",
+            "changed",
+            "old_sha256",
+            "new_sha256",
+            "changes",
+            "warnings",
+            "unresolved_variables",
+            "native_reload_valid",
+            "backup",
+            "transaction_id",
+            "rollback_available"));
+  }
+
   private static Map<String, Object> connectionTestOutputSchema() {
     return toolOutputSchema(
         fields(
-            "type", enumStr("rdbms"),
-            "name",
-                boundedString(HopConnectionService.MAX_NAME_LENGTH, "RDBMS metadata object name"),
+            "type",
+                enumStr(
+                    HopConnectionService.DATABASE,
+                    HopConnectionService.SERVER,
+                    HopConnectionService.AUDIT),
+            "name", boundedString(HopConnectionService.MAX_NAME_LENGTH, "Metadata object name"),
             "status", enumStr("success", "failure", "timeout"),
             "success", bool("Whether the native connection test succeeded"),
             "timeout_seconds",
@@ -2004,6 +2253,23 @@ final class HopMcpServer implements AutoCloseable {
             "message",
                 boundedString(
                     SensitiveData.MAX_SANITIZED_TEXT_LENGTH, "Redacted diagnostic message"),
+            "hint", boundedString(HopConnectionService.MAX_HINT_LENGTH, "What to change, if known"),
+            "unresolved_variables",
+                arrayOf(
+                    boundedString(128, "Variable without a value in this process"),
+                    HopMetadataAuthoring.MAX_WARNINGS),
+            "server",
+                schema(
+                    fields(
+                        "status", boundedString(256, "Status the server reports"),
+                        "running_pipelines", nonNegativeInteger("Pipelines running now"),
+                        "running_workflows", nonNegativeInteger("Workflows running now"),
+                        "system", boundedString(256, "Operating system and architecture"),
+                        "cpu_cores", nonNegativeInteger("Processors"),
+                        "memory_free_bytes", nonNegativeInteger("Free memory of its JVM"),
+                        "memory_total_bytes", nonNegativeInteger("Memory of its JVM"),
+                        "uptime_ms", nonNegativeInteger("Time since it started")),
+                    List.of("status", "running_pipelines", "running_workflows")),
             "redaction_applied", bool("Whether diagnostic redaction was applied")),
         List.of(
             "type",
@@ -2012,6 +2278,8 @@ final class HopMcpServer implements AutoCloseable {
             "success",
             "timeout_seconds",
             "message",
+            "hint",
+            "unresolved_variables",
             "redaction_applied"));
   }
 
@@ -2351,8 +2619,7 @@ final class HopMcpServer implements AutoCloseable {
             fields(
                 "name",
                     boundedString(
-                        HopEnvironmentDiffService.MAX_VALUE_LENGTH,
-                        "Changed variable or metadata key"),
+                        HopEnvironmentDiffService.MAX_VALUE_LENGTH, "Changed variable name"),
                 "before",
                     boundedString(
                         HopEnvironmentDiffService.MAX_VALUE_LENGTH,
@@ -2363,6 +2630,23 @@ final class HopMcpServer implements AutoCloseable {
                         "Non-sensitive value after the change"),
                 "redacted", bool("Whether one of the compared values was redacted")),
             List.of("name", "before", "after", "redacted"));
+    Map<String, Object> referenceChange =
+        schema(
+            fields(
+                "path",
+                    boundedString(
+                        HopEnvironmentDiffService.MAX_VALUE_LENGTH,
+                        "Element path of the metadata reference in the definition"),
+                "before",
+                    boundedString(
+                        HopEnvironmentDiffService.MAX_VALUE_LENGTH,
+                        "Non-sensitive value before the change"),
+                "after",
+                    boundedString(
+                        HopEnvironmentDiffService.MAX_VALUE_LENGTH,
+                        "Non-sensitive value after the change"),
+                "redacted", bool("Whether one of the compared values was redacted")),
+            List.of("path", "before", "after", "redacted"));
     Map<String, Object> propertyChange =
         schema(
             fields(
@@ -2419,7 +2703,7 @@ final class HopMcpServer implements AutoCloseable {
             "profiles", schema(fields("a", profile, "b", profile), List.of("a", "b")),
             "variables_changed", arrayOf(valueChange, HopEnvironmentDiffService.MAX_CHANGES),
             "metadata_references_changed",
-                arrayOf(valueChange, HopEnvironmentDiffService.MAX_CHANGES),
+                arrayOf(referenceChange, HopEnvironmentDiffService.MAX_CHANGES),
             "run_configuration_changed",
                 arrayOf(propertyChange, HopEnvironmentDiffService.MAX_CHANGES),
             "parameter_defaults_changed",
@@ -2760,6 +3044,33 @@ final class HopMcpServer implements AutoCloseable {
             "unresolved_references",
                 stringArray(HopRunConfigurationService.MAX_UNRESOLVED_REFERENCES),
             "variables_truncated", bool("Whether configured variables exceeded the bound"),
+            "remote",
+                schema(
+                    fields(
+                        "server", boundedString(512, "Hop server"),
+                        "server_run_configuration",
+                            boundedString(512, "Run configuration used on the server"),
+                        "exports_resources", bool("Whether referenced files go with the run"),
+                        "server_audit_location",
+                            boundedString(512, "Location that the server writes, if any"),
+                        "audit_readable_through",
+                            arrayOf(
+                                boundedString(512, "Location that reads it from here"),
+                                HopRemoteSetup.MAX_READERS),
+                        "unresolved_variables", stringArray(HopMetadataAuthoring.MAX_WARNINGS),
+                        "can_run", bool("Whether nothing defined here keeps it from starting"),
+                        "can_read_audit", bool("Whether its audit and log can be read from here"),
+                        "problems", arrayOf(boundedString(1024, "What is missing"), 20)),
+                    List.of(
+                        "server",
+                        "server_run_configuration",
+                        "exports_resources",
+                        "server_audit_location",
+                        "audit_readable_through",
+                        "unresolved_variables",
+                        "can_run",
+                        "can_read_audit",
+                        "problems")),
             "redaction_applied", bool("Whether secret-safe projection was applied")),
         List.of(
             "kind",
@@ -3141,6 +3452,8 @@ final class HopMcpServer implements AutoCloseable {
             boundedInteger(0, Long.MAX_VALUE, "Execution finish time in epoch milliseconds"),
             "log_channel_id",
             boundedString(128, "Hop log channel identifier"),
+            "server_object_id",
+            boundedString(256, "ID that the Hop server gave to a remote run"),
             "result",
             executionResultSchema(),
             "error",
@@ -3216,7 +3529,8 @@ final class HopMcpServer implements AutoCloseable {
                     boundedString(4096, "Redacted native state detail"),
                     HopExecutionRepository.MAX_DETAILS),
             "errors", stringArray(HopExecutionRepository.MAX_ERRORS),
-            "logging_available", bool("Whether large execution logging was loaded")),
+            "log_level", boundedString(32, "Log level of the execution"),
+            "logging_available", bool("Whether hop_execution_log has a log to read")),
         List.of(
             "location",
             "execution",
@@ -3225,7 +3539,40 @@ final class HopMcpServer implements AutoCloseable {
             "metrics",
             "details",
             "errors",
+            "log_level",
             "logging_available"));
+  }
+
+  private static Map<String, Object> executionLogOutputSchema() {
+    return toolOutputSchema(
+        fields(
+            "location",
+                boundedString(
+                    HopExecutionRepository.MAX_LOCATION_LENGTH, "Execution Information Location"),
+            "execution_id", boundedString(256, "Native execution ID"),
+            "available", bool("Whether a log was stored"),
+            "complete", bool("Whether the whole log fits in the size that is read"),
+            "offset", nonNegativeInteger("UTF-8 byte offset of this chunk"),
+            "returned_bytes",
+                boundedInteger(
+                    0, HopExecutionRepository.MAX_LOG_CHUNK_BYTES, "Bytes in this chunk"),
+            "total_bytes", nonNegativeInteger("Bytes of the redacted log"),
+            "truncated", bool("Whether more text follows"),
+            "next_offset", nonNegativeInteger("Offset of the next chunk"),
+            "eof", bool("Whether this chunk ends the log"),
+            "text", boundedString(HopExecutionRepository.MAX_LOG_CHUNK_BYTES, "Redacted log text")),
+        List.of(
+            "location",
+            "execution_id",
+            "available",
+            "complete",
+            "offset",
+            "returned_bytes",
+            "total_bytes",
+            "truncated",
+            "next_offset",
+            "eof",
+            "text"));
   }
 
   private static Map<String, Object> executionChildrenOutputSchema() {
@@ -3309,11 +3656,25 @@ final class HopMcpServer implements AutoCloseable {
                 Map.of("type", "integer"),
                 Map.of("type", "boolean"),
                 Map.of("type", "null")));
+    Map<String, Object> measure =
+        schema(
+            fields(
+                "measure",
+                    enumStr(
+                        "min_value",
+                        "max_value",
+                        "nr_nulls",
+                        "nr_non_nulls",
+                        "min_length",
+                        "max_length"),
+                "copy", boundedString(32, "Transform copy"),
+                "value", value),
+            List.of("measure", "copy", "value"));
     Map<String, Object> field =
         schema(
             fields(
-                "available", bool("Whether stored profile rows matched the field"),
-                "observed_rows", nonNegativeInteger("Stored rows observed for the field"),
+                "available", bool("Whether sampled rows or measures of the field are stored"),
+                "observed_rows", nonNegativeInteger("Sampled rows observed for the field"),
                 "nulls", nonNegativeInteger("Null values in observed stored rows"),
                 "distinct", nonNegativeInteger("Observed distinct values"),
                 "distinct_truncated", bool("Whether distinct counting hit its bound"),
@@ -3321,7 +3682,8 @@ final class HopMcpServer implements AutoCloseable {
                 "min", value,
                 "max", value,
                 "average", value,
-                "samples", arrayOf(value, HopExecutionRepository.MAX_PROFILE_SAMPLES)),
+                "samples", arrayOf(value, HopExecutionRepository.MAX_PROFILE_SAMPLES),
+                "measures", arrayOf(measure, HopExecutionRepository.MAX_PROFILE_MEASURES)),
             List.of(
                 "available",
                 "observed_rows",
@@ -3329,7 +3691,8 @@ final class HopMcpServer implements AutoCloseable {
                 "distinct",
                 "distinct_truncated",
                 "complete",
-                "samples"));
+                "samples",
+                "measures"));
     return toolOutputSchema(
         fields(
             "location",
@@ -3349,6 +3712,7 @@ final class HopMcpServer implements AutoCloseable {
                 boundedInteger(
                     0, HopExecutionRepository.MAX_PROFILE_ROWS, "Bounded stored rows inspected"),
             "rows_truncated", bool("Whether stored row inspection hit its bound"),
+            "stored_fields", stringArray(HopExecutionRepository.MAX_PROFILE_FIELDS),
             "fields", boundedObject(field, HopExecutionRepository.MAX_PROFILE_FIELDS)),
         List.of(
             "location",
@@ -3359,6 +3723,7 @@ final class HopMcpServer implements AutoCloseable {
             "data_sets_scanned",
             "rows_scanned",
             "rows_truncated",
+            "stored_fields",
             "fields"));
   }
 
@@ -3378,6 +3743,8 @@ final class HopMcpServer implements AutoCloseable {
             "parent_relationship",
                 enumStr("none", "unresolved", "launcher_only", "owner_and_launcher"),
             "run_configuration", boundedString(256, "Native run configuration name"),
+            "host", boundedString(256, "Machine that ran it"),
+            "server_object_id", boundedString(256, "ID that a Hop server gave to the run"),
             "registration_epoch_ms", nonNegativeInteger("Registration time"),
             "start_epoch_ms", nonNegativeInteger("Execution start time"),
             "end_epoch_ms", nonNegativeInteger("Execution end time or zero"),
@@ -3395,6 +3762,8 @@ final class HopMcpServer implements AutoCloseable {
             "launched_by_id",
             "parent_relationship",
             "run_configuration",
+            "host",
+            "server_object_id",
             "registration_epoch_ms",
             "start_epoch_ms",
             "end_epoch_ms",
@@ -3649,7 +4018,27 @@ final class HopMcpServer implements AutoCloseable {
             boundedInteger(0, Long.MAX_VALUE, "Execution start time in epoch milliseconds"),
         "finished_at",
             boundedInteger(0, Long.MAX_VALUE, "Execution finish time in epoch milliseconds"),
-        "diagnostics", boundedString(512, "Pointer to bounded Hop log output"));
+        "diagnostics", boundedString(512, "Pointer to bounded Hop log output"),
+        "remote",
+            schema(
+                fields(
+                    "server", boundedString(512, "Hop server that ran it"),
+                    "server_run_configuration",
+                        boundedString(512, "Run configuration used on the server"),
+                    "server_object_id", boundedString(256, "ID that the server gave to the run"),
+                    "audit_location",
+                        boundedString(512, "Location that reads the audit of the server, if any"),
+                    "audit_execution_id",
+                        boundedString(256, "Execution ID in that location, if found"),
+                    "problems",
+                        arrayOf(boundedString(1024, "What could not be known or read"), 20)),
+                List.of(
+                    "server",
+                    "server_run_configuration",
+                    "server_object_id",
+                    "audit_location",
+                    "audit_execution_id",
+                    "problems")));
   }
 
   private static Map<String, Object> executionResultSchema() {
@@ -4082,6 +4471,14 @@ final class HopMcpServer implements AutoCloseable {
             name + " must contain non-empty names and non-null values");
       out.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
     }
+    return out;
+  }
+
+  private static Map<String, Object> object(Object value, String name) {
+    if (!(value instanceof Map<?, ?> map))
+      throw new IllegalArgumentException(name + " must be an object");
+    Map<String, Object> out = new LinkedHashMap<>();
+    map.forEach((key, item) -> out.put(String.valueOf(key), item));
     return out;
   }
 

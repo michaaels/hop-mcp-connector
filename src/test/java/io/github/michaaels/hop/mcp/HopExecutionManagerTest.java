@@ -28,7 +28,7 @@ class HopExecutionManagerTest {
     ExecutorService callers = Executors.newFixedThreadPool(4);
     try (HopExecutionManager manager =
         new HopExecutionManager(
-            (file, variables, provider, configuration, parameters, seconds, channel, lifecycle) ->
+            (request, progress, lifecycle) ->
                 blockedNativeCall(lifecycle, entered, release, lateStarts, false),
             callers)) {
       List<String> ids = new ArrayList<>();
@@ -70,7 +70,7 @@ class HopExecutionManagerTest {
     ExecutorService callers = Executors.newSingleThreadExecutor();
     try (HopExecutionManager manager =
         new HopExecutionManager(
-            (file, variables, provider, configuration, parameters, seconds, channel, lifecycle) ->
+            (request, progress, lifecycle) ->
                 blockedNativeCall(lifecycle, entered, release, new AtomicInteger(), true),
             callers)) {
       String id = start(manager);
@@ -107,7 +107,7 @@ class HopExecutionManagerTest {
     AtomicInteger calls = new AtomicInteger();
     try (HopExecutionManager manager =
         new HopExecutionManager(
-            (file, variables, provider, configuration, parameters, seconds, channel, lifecycle) -> {
+            (request, progress, lifecycle) -> {
               calls.incrementAndGet();
               return Map.of();
             },
@@ -227,7 +227,9 @@ class HopExecutionManagerTest {
   private static String start(HopExecutionManager manager) {
     return (String)
         manager
-            .start(Path.of("fixture.hpl"), null, null, "local", Map.of(), 10)
+            .start(
+                new HopRunRequest(
+                    Path.of("fixture.hpl"), null, null, "local", Map.of(), 10, null, false, null))
             .get("operation_id");
   }
 

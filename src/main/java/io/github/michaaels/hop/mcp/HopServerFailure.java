@@ -1,0 +1,100 @@
+package io.github.michaaels.hop.mcp;
+
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.net.http.HttpTimeoutException;
+import java.nio.channels.UnresolvedAddressException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import javax.net.ssl.SSLException;
+
+/**
+ * Says what went wrong with a Hop server and how to fix it. Hop reports these failures with the
+ * address and the request, which are not returned.
+ */
+record HopServerFailure(String code, String message, String hint, boolean timeout) {
+  private static final Pattern HTTP_STATUS = Pattern.compile("HTTP Status (\\d{3})");
+  private static final int MAX_CAUSES = 20;
+
+  /** The failure that Hop's client or this connector met, or null when it is another problem. */
+  static HopServerFailure of(Throwable failure) {
+    HopServerFailure found = null;
+    int depth = 0;
+    // Clients wrap the reason in a general connection error, so the innermost one is the precise.
+    for (Throwable cause = failure; cause != null && depth < MAX_CAUSES; cause = cause.getCause()) {
+      HopServerFailure known = known(cause);
+      if (known != null) found = known;
+      depth++;
+    }
+    return found;
+  }
+
+  static HopServerFailure ofStatus(int status) {
+    if (status == 401 || status == 403) {
+      return failure(
+          "HOP_SERVER_UNAUTHORIZED",
+          "The Hop server rejected the user or the password.",
+          "Check username, and that the password variable holds the password of that user in"
+              + " pwd/hop.pwd of the server.");
+    }
+    if (status == 404) {
+      return failure(
+          "HOP_SERVER_NOT_FOUND",
+          "That address answers, but not as a Hop server.",
+          "Check port and webAppName, and that nothing else uses that port.");
+    }
+    return failure(
+        "HOP_SERVER_ERROR",
+        "The Hop server could not complete the request (HTTP " + status + ").",
+        "The log of the server has the details.");
+  }
+
+  McpException exception() {
+    String text = message + " " + hint;
+    return timeout ? McpException.timeout(code, text) : McpException.precondition(code, text, true);
+  }
+
+  private static HopServerFailure known(Throwable cause) {
+    if (cause instanceof UnknownHostException || cause instanceof UnresolvedAddressException) {
+      return failure(
+          "HOP_SERVER_HOST_UNKNOWN",
+          "The host name of the Hop server does not resolve.",
+          "Check hostname in the server metadata, or use the IP address.");
+    }
+    // Apache HttpClient reports its connection timeout as a kind of SocketTimeoutException.
+    if (cause instanceof SocketTimeoutException || cause instanceof HttpTimeoutException) {
+      return new HopServerFailure(
+          "HOP_SERVER_TIMEOUT",
+          "The Hop server did not answer in time.",
+          "Check that the machine is on, the network and its firewall.",
+          true);
+    }
+    if (cause instanceof NoRouteToHostException) {
+      return failure(
+          "HOP_SERVER_UNREACHABLE",
+          "The network does not reach the host of the Hop server.",
+          "Check that the machine is on and in the same network, and its firewall.");
+    }
+    if (cause instanceof ConnectException) {
+      return failure(
+          "HOP_SERVER_REFUSED",
+          "Nothing accepts connections on the host and port of the Hop server.",
+          "Start hop-server there and check the port. A server started on localhost only accepts"
+              + " connections from its own machine; start it on 0.0.0.0 or on its address.");
+    }
+    if (cause instanceof SSLException) {
+      return failure(
+          "HOP_SERVER_TLS",
+          "The secure connection to the Hop server failed.",
+          "Check that sslMode matches the server, and that Java trusts its certificate.");
+    }
+    Matcher status = HTTP_STATUS.matcher(String.valueOf(cause.getMessage()));
+    return status.find() ? ofStatus(Integer.parseInt(status.group(1))) : null;
+  }
+
+  private static HopServerFailure failure(String code, String message, String hint) {
+    return new HopServerFailure(code, message, hint, false);
+  }
+}

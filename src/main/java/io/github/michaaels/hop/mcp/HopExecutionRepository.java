@@ -2,7 +2,10 @@ package io.github.michaaels.hop.mcp;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
@@ -14,19 +17,25 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.row.IRowMeta;
 import org.apache.hop.core.row.RowBuffer;
 import org.apache.hop.core.variables.IVariables;
 import org.apache.hop.execution.Execution;
 import org.apache.hop.execution.ExecutionData;
+import org.apache.hop.execution.ExecutionDataBuilder;
 import org.apache.hop.execution.ExecutionDataSetMeta;
 import org.apache.hop.execution.ExecutionInfoLocation;
 import org.apache.hop.execution.ExecutionState;
 import org.apache.hop.execution.ExecutionStateComponentMetrics;
 import org.apache.hop.execution.ExecutionType;
 import org.apache.hop.execution.IExecutionInfoLocation;
+import org.apache.hop.execution.remote.RemoteExecutionInfoLocation;
+import org.apache.hop.execution.sampler.plugins.dataprof.BasicDataProfilingDataSampler.ProfilingType;
 import org.apache.hop.metadata.api.IHopMetadataProvider;
 import org.apache.hop.metadata.api.IHopMetadataSerializer;
+import org.apache.hop.pipeline.Pipeline;
+import org.apache.hop.server.HopServerMeta;
 
 /** Reads execution history and metrics from Hop's configured native execution information store. */
 @SuppressWarnings("unchecked")
@@ -52,8 +61,18 @@ final class HopExecutionRepository {
   static final int MAX_PROFILE_TOTAL_DISTINCT = 20_000;
   static final long MAX_PROFILE_CELL_EVALUATIONS = 500_000L;
   static final int MAX_PROFILE_DATA_SETS = 200;
+  static final int MAX_PROFILE_MEASURES = 60;
+  static final int MAX_LOG_CHARS = 4 * 1024 * 1024;
+  static final int MAX_LOG_CHUNK_BYTES = ProjectFiles.MAX_TEXT_RESPONSE_BYTES;
+  static final int DEFAULT_LOG_CHUNK_BYTES = 16 * 1024;
   static final int MAX_LOCATION_LENGTH = 512;
   static final int MAX_FILTER_LENGTH = 512;
+  // A run is among the newest records when it ends; each record of a remote location is a request.
+  private static final int MAX_RUN_LOOKUP = 50;
+  private static final long AUDIT_POLL_MS = 200L;
+  private static final String EXPORTED_PACKAGE = "<exported-package>!";
+  private static final Duration LISTENER_TIMEOUT = Duration.ofSeconds(5);
+  private static final Duration SERVER_READ_TIMEOUT = Duration.ofMinutes(2);
 
   @FunctionalInterface
   interface LocationAccess {
@@ -93,6 +112,7 @@ final class HopExecutionRepository {
   private static final class FieldStats {
     private final Set<String> distinct = new LinkedHashSet<>();
     private final List<Object> samples = new ArrayList<>();
+    private final List<Map<String, Object>> measures = new ArrayList<>();
     private long observedRows;
     private long nulls;
     private boolean distinctTruncated;
@@ -104,12 +124,13 @@ final class HopExecutionRepository {
 
     private FieldStats() {}
 
-    private void accept(Object value, ProfileBudget budget) {
+    private void accept(Object stored, ProfileBudget budget) {
       observedRows++;
-      if (value == null) {
+      if (stored == null) {
         nulls++;
         return;
       }
+      Object value = plainValue(stored);
       String distinctValue = String.valueOf(value);
       if (!distinct.contains(distinctValue)) {
         if (distinct.size() < MAX_PROFILE_DISTINCT && budget.reserveDistinct()) {
@@ -137,15 +158,33 @@ final class HopExecutionRepository {
       if (textMax == null || text.compareTo(textMax) > 0) textMax = text;
     }
 
+    /** Adds what the data profiling sampler of Hop measured over every row of the field. */
+    private void measure(String setKey, String field, String copy, RowBuffer buffer) {
+      if (measures.size() >= MAX_PROFILE_MEASURES
+          || buffer.getBuffer() == null
+          || buffer.getBuffer().isEmpty()) return;
+      for (ProfilingType type : ProfilingType.values()) {
+        if (!setKey.endsWith(": " + type.name() + "-value-" + field)) continue;
+        Map<String, Object> measure = new LinkedHashMap<>();
+        measure.put(
+            "measure", type.name().replaceAll("([a-z])([A-Z])", "$1_$2").toLowerCase(Locale.ROOT));
+        measure.put("copy", safeText(copy, 32));
+        measure.put("value", plainValue(buffer.getBuffer().get(0)[0]));
+        measures.add(measure);
+        return;
+      }
+    }
+
     private Map<String, Object> toMap(boolean scanComplete) {
       Map<String, Object> result = new LinkedHashMap<>();
-      result.put("available", observedRows > 0);
+      result.put("available", observedRows > 0 || !measures.isEmpty());
       result.put("observed_rows", observedRows);
       result.put("nulls", nulls);
       result.put("distinct", distinct.size());
       result.put("distinct_truncated", distinctTruncated);
       result.put("complete", scanComplete && !distinctTruncated);
       result.put("samples", samples);
+      result.put("measures", measures);
       if (numericMin != null) {
         result.put("min", numberValue(numericMin));
         result.put("max", numberValue(numericMax));
@@ -230,6 +269,108 @@ final class HopExecutionRepository {
     return (Map<String, Object>)
         locationAccess.with(
             locationName, location -> detailAtLocation(location, locationName, executionId));
+  }
+
+  /** The log stored with an execution: from an offset, or its end when there is none. */
+  Map<String, Object> log(String locationName, String executionId, Long offset, int maxBytes)
+      throws Exception {
+    validateLocation(locationName);
+    validateExecutionId(executionId);
+    ProjectFiles.validateTextChunk(offset == null ? 0 : offset, maxBytes);
+    String stored = storedLog(locationName, executionId);
+    boolean complete = stored.length() <= MAX_LOG_CHARS;
+    // Redact the whole text first, so that a secret is never split between two chunks.
+    String log =
+        SensitiveData.redactSensitiveText(complete ? stored : stored.substring(0, MAX_LOG_CHARS));
+    Map<String, Object> chunk =
+        files.textChunk("", log, offset == null ? lastLines(log, maxBytes) : offset, maxBytes);
+    chunk.remove("path");
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("location", locationName);
+    result.put("execution_id", executionId);
+    result.put("available", !stored.isEmpty());
+    result.put("complete", complete);
+    result.putAll(chunk);
+    return result;
+  }
+
+  /** The error lines of the log stored with an execution, up to a number of them. */
+  List<String> logErrors(String locationName, String executionId, int max) throws Exception {
+    return storedLog(locationName, executionId)
+        .lines()
+        .filter(HopRemoteRun::isError)
+        .limit(max)
+        .map(line -> safeText(line, 1024))
+        .toList();
+  }
+
+  private String storedLog(String locationName, String executionId) throws Exception {
+    return (String)
+        locationAccess.with(
+            locationName,
+            location -> {
+              if (location.getExecution(executionId) == null) {
+                throw McpException.validation(
+                    "EXECUTION_NOT_FOUND", "The native execution was not found.");
+              }
+              String log = location.getExecutionStateLoggingText(executionId, MAX_LOG_CHARS + 1);
+              return log == null ? "" : log;
+            });
+  }
+
+  /** Where the last lines that fit in a chunk start, as an offset in UTF-8 bytes. */
+  private static long lastLines(String log, int maxBytes) {
+    byte[] bytes = log.getBytes(StandardCharsets.UTF_8);
+    if (bytes.length <= maxBytes) return 0;
+    int start = bytes.length - maxBytes;
+    for (int i = start; i < bytes.length - 1; i++) if (bytes[i] == '\n') return i + 1L;
+    while ((bytes[start] & 0xc0) == 0x80) start++;
+    return start;
+  }
+
+  /**
+   * The execution that a Hop server registered for a run, by the id that it gave to the run. A
+   * server closes the audit a moment after the run ends, so this can wait for its last state.
+   */
+  String findByServerObjectId(String locationName, String serverObjectId, Duration wait)
+      throws Exception {
+    validateLocation(locationName);
+    long deadline = System.nanoTime() + wait.toNanos();
+    return (String)
+        locationAccess.with(
+            locationName,
+            location -> {
+              String run = "";
+              while (true) {
+                if (run.isEmpty()) run = findRun(location, serverObjectId);
+                if (!run.isEmpty()) {
+                  ExecutionState state = location.getExecutionState(run, false);
+                  if (state != null && state.getExecutionEndDate() != null) return run;
+                }
+                if (System.nanoTime() >= deadline) return run;
+                Thread.sleep(AUDIT_POLL_MS);
+              }
+            });
+  }
+
+  private static String findRun(IExecutionInfoLocation location, String serverObjectId)
+      throws HopException {
+    Set<String> read = new LinkedHashSet<>();
+    for (String id : location.getExecutionIds(true, MAX_RUN_LOOKUP)) {
+      // What a run starts keeps its id too, so the run is the highest record with it.
+      String run = "";
+      for (String candidate = id; candidate != null && read.add(candidate); ) {
+        Execution execution = location.getExecution(candidate);
+        if (execution == null) break;
+        boolean found = serverObjectId.equals(environment(execution, "ContainerId"));
+        if (found) run = candidate;
+        ExecutionType type = execution.getExecutionType();
+        boolean component = type == ExecutionType.Transform || type == ExecutionType.Action;
+        candidate = found || component ? execution.getParentId() : null;
+      }
+      if (!run.isEmpty()) return run;
+    }
+    return "";
   }
 
   Map<String, Object> children(String locationName, String executionId, int maxDepth, int maxNodes)
@@ -400,35 +541,43 @@ final class HopExecutionRepository {
                 throw McpException.validation(
                     "EXECUTION_NOT_FOUND", "The native execution was not found.");
               }
-              ExecutionData data = location.getExecutionData(executionId, null);
+              ExecutionData data = storedRows(location, executionId);
+              Set<String> storedFields = new LinkedHashSet<>();
               long rowsScanned = 0L;
               int dataSetsScanned = 0;
               boolean rowsTruncated = false;
               if (data != null && data.getDataSets() != null) {
                 for (Map.Entry<String, RowBuffer> entry : data.getDataSets().entrySet()) {
-                  if (dataSetsScanned++ >= MAX_PROFILE_DATA_SETS) {
-                    rowsTruncated = true;
-                    break;
-                  }
-                  RowBuffer buffer = entry.getValue();
                   ExecutionDataSetMeta meta =
                       data.getSetMetaData() == null
                           ? null
                           : data.getSetMetaData().get(entry.getKey());
-                  if (!matchesTransform(meta, transform)
-                      || buffer == null
-                      || buffer.getRowMeta() == null) continue;
+                  if (!matchesTransform(meta, transform)) continue;
+                  String profiled = meta == null ? null : meta.getFieldName();
+                  boolean measured = profiled != null && !profiled.isEmpty();
+                  FieldStats fieldStats = measured ? statsOf(stats, profiled) : null;
+                  if (measured && fieldStats == null) continue;
+                  if (dataSetsScanned >= MAX_PROFILE_DATA_SETS) {
+                    rowsTruncated = true;
+                    break;
+                  }
+                  dataSetsScanned++;
+                  RowBuffer buffer = entry.getValue();
+                  if (buffer == null || buffer.getRowMeta() == null) continue;
+                  if (measured) {
+                    // Hop's own profile of a field: a measure, or rows that repeat the sample.
+                    fieldStats.measure(entry.getKey(), profiled, meta.getCopyNr(), buffer);
+                    continue;
+                  }
                   IRowMeta rowMeta = buffer.getRowMeta();
+                  for (String name : rowMeta.getFieldNames()) {
+                    if (storedFields.size() < MAX_PROFILE_FIELDS)
+                      storedFields.add(safeText(name, 512));
+                  }
                   List<Object[]> rows = buffer.getBuffer() == null ? List.of() : buffer.getBuffer();
                   Map<String, Integer> fieldIndexes = new LinkedHashMap<>();
                   for (String field : stats.keySet()) {
                     int index = rowMeta.indexOfValue(field);
-                    if (index < 0
-                        && meta != null
-                        && field.equalsIgnoreCase(String.valueOf(meta.getFieldName()))
-                        && rowMeta.size() == 1) {
-                      index = 0;
-                    }
                     if (index >= 0) fieldIndexes.put(field, index);
                   }
                   if (fieldIndexes.isEmpty()) continue;
@@ -460,15 +609,18 @@ final class HopExecutionRepository {
               Map<String, Object> fieldOutput = new LinkedHashMap<>();
               boolean profileAvailable = false;
               for (Map.Entry<String, FieldStats> field : stats.entrySet()) {
-                Map<String, Object> value = field.getValue().toMap(!rowsTruncated);
+                Map<String, Object> value =
+                    field.getValue().toMap(!rowsTruncated && data != null && data.isFinished());
                 profileAvailable |= Boolean.TRUE.equals(value.get("available"));
                 if (SensitiveData.isSensitiveKey(field.getKey())) {
                   value.remove("min");
                   value.remove("max");
                   value.remove("average");
                   value.put("samples", List.of());
+                  value.put("measures", List.of());
                 } else {
                   value.put("samples", SensitiveData.redactValue(value.get("samples")));
+                  value.put("measures", SensitiveData.redactValue(value.get("measures")));
                 }
                 fieldOutput.put(safeText(field.getKey(), 512), value);
               }
@@ -481,6 +633,7 @@ final class HopExecutionRepository {
               result.put("data_sets_scanned", dataSetsScanned);
               result.put("rows_scanned", rowsScanned);
               result.put("rows_truncated", rowsTruncated);
+              result.put("stored_fields", List.copyOf(storedFields));
               result.put("fields", fieldOutput);
               return result;
             });
@@ -505,7 +658,11 @@ final class HopExecutionRepository {
     result.put("metrics", state == null ? List.of() : metricRows(state.getMetrics()));
     result.put("details", state == null ? Map.of() : boundedDetails(state.getDetails()));
     result.put("errors", state == null ? List.of() : errorDetails(state));
-    result.put("logging_available", false);
+    result.put(
+        "log_level", execution.getLogLevel() == null ? "" : execution.getLogLevel().getCode());
+    result.put(
+        "logging_available",
+        state != null && state.getLoggingText() != null && !state.getLoggingText().isBlank());
     return result;
   }
 
@@ -609,6 +766,29 @@ final class HopExecutionRepository {
     return toEpochMs == null || start <= toEpochMs;
   }
 
+  /** A local run keeps the rows of its transforms together; other engines, a set for each one. */
+  private static ExecutionData storedRows(IExecutionInfoLocation location, String executionId)
+      throws HopException {
+    ExecutionData together =
+        location.getExecutionData(executionId, ExecutionDataBuilder.ALL_TRANSFORMS);
+    return together == null ? location.getExecutionData(executionId, null) : together;
+  }
+
+  private static FieldStats statsOf(Map<String, FieldStats> stats, String field) {
+    for (Map.Entry<String, FieldStats> entry : stats.entrySet()) {
+      if (entry.getKey().equalsIgnoreCase(field)) return entry.getValue();
+    }
+    return null;
+  }
+
+  /** A bounded value that JSON can hold; dates in ISO format, so that they also sort as text. */
+  private static Object plainValue(Object value) {
+    if (value == null || value instanceof Number || value instanceof Boolean) return value;
+    if (value instanceof Date date) return Instant.ofEpochMilli(date.getTime()).toString();
+    if (value instanceof byte[] bytes) return "<" + bytes.length + " bytes>";
+    return safeText(String.valueOf(value), 512);
+  }
+
   private static boolean matchesTransform(ExecutionDataSetMeta metadata, String transform) {
     if (transform == null || transform.isBlank()) return true;
     return metadata != null
@@ -635,6 +815,24 @@ final class HopExecutionRepository {
       throw McpException.validation(
           "EXECUTION_LOCATION_INVALID", "The native execution information location is invalid.");
     }
+    if (!(location instanceof RemoteExecutionInfoLocation remote)) {
+      return use(location, variables, metadataProvider, action);
+    }
+    try {
+      requireServer(remote, variables, metadataProvider);
+      return HopServerClient.within(
+          SERVER_READ_TIMEOUT, () -> use(location, variables, metadataProvider, action));
+    } catch (Exception failure) {
+      throw explained(failure);
+    }
+  }
+
+  private static Object use(
+      IExecutionInfoLocation location,
+      IVariables variables,
+      IHopMetadataProvider metadataProvider,
+      LocationAction action)
+      throws Exception {
     Exception failure = null;
     try {
       location.initialize(variables, metadataProvider);
@@ -649,6 +847,41 @@ final class HopExecutionRepository {
         if (failure == null) throw closeException;
       }
     }
+  }
+
+  /** Checks that the server is there, because Hop's client waits minutes for one that is off. */
+  private static void requireServer(
+      RemoteExecutionInfoLocation location,
+      IVariables variables,
+      IHopMetadataProvider metadataProvider)
+      throws Exception {
+    HopServerMeta server =
+        metadataProvider
+            .getSerializer(HopServerMeta.class)
+            .load(variables.resolve(location.getServerName()));
+    if (server == null) {
+      throw McpException.validation(
+          "HOP_SERVER_NOT_DEFINED",
+          "The audit location names a Hop server that is not defined in this project.");
+    }
+    new HopServerClient(server, variables).requireListener(LISTENER_TIMEOUT);
+  }
+
+  private static Exception explained(Exception exception) {
+    if (exception instanceof McpException) return exception;
+    HopServerFailure known = HopServerFailure.of(exception);
+    if (known == null) return exception;
+    if (!"HOP_SERVER_ERROR".equals(known.code())) return known.exception();
+    return McpException.precondition(
+        "HOP_SERVER_AUDIT_UNAVAILABLE",
+        "The Hop server cannot read that audit location. It needs the location in its own metadata;"
+            + " hop_test_connection with type execution-info-location tells what is missing.",
+        true);
+  }
+
+  private static String environment(Execution execution, String detail) {
+    Map<String, String> details = execution.getEnvironmentDetails();
+    return details == null ? "" : safeText(details.get(detail), 256);
   }
 
   private Map<String, Object> summary(Execution execution, ExecutionState state)
@@ -666,6 +899,8 @@ final class HopExecutionRepository {
     row.put("launched_by_id", safeText(relationship.launcherId(), 256));
     row.put("parent_relationship", relationship.source());
     row.put("run_configuration", safeText(execution.getRunConfigurationName(), 256));
+    row.put("host", environment(execution, "HostName"));
+    row.put("server_object_id", environment(execution, "ContainerId"));
     row.put("registration_epoch_ms", epoch(execution.getRegistrationDate()));
     row.put("start_epoch_ms", start);
     row.put("end_epoch_ms", end);
@@ -760,6 +995,11 @@ final class HopExecutionRepository {
     return errors;
   }
 
+  /** The definition of a path that a remote run read from an exported package. */
+  static String projectPath(String path) {
+    return path.startsWith(EXPORTED_PACKAGE) ? path.substring(EXPORTED_PACKAGE.length()) : path;
+  }
+
   private String safePath(String filename) {
     if (filename == null || filename.isBlank()) return "";
     // A remote run reads its definition from an exported package on the server, such as
@@ -767,7 +1007,7 @@ final class HopExecutionRepository {
     int entry = filename.startsWith("zip:") ? filename.lastIndexOf('!') : -1;
     if (entry >= 0) {
       String definition = filename.substring(entry + 1).replace('\\', '/').replaceFirst("^/+", "");
-      return "<exported-package>!" + safeText(definition, 4096);
+      return EXPORTED_PACKAGE + safeText(definition, 4096);
     }
     try {
       Path path = Path.of(filename);
@@ -788,6 +1028,8 @@ final class HopExecutionRepository {
     if (state == null) return "unavailable";
     if (state.isFailed()) return "failed";
     if (state.isRunning()) return "running";
+    // What was stopped also counts as finished; only its description tells.
+    if (Pipeline.STRING_STOPPED.equalsIgnoreCase(state.getStatusDescription())) return "stopped";
     if (state.isFinished()) return "finished";
     String description = state.getStatusDescription();
     return description == null || description.isBlank()
@@ -823,8 +1065,10 @@ final class HopExecutionRepository {
   private static String normalizeStatus(String status) {
     String value = status == null ? "" : status.trim().toLowerCase(Locale.ROOT);
     if (!value.isBlank()
-        && !List.of("running", "finished", "failed", "unknown", "unavailable").contains(value)) {
-      throw new IllegalArgumentException("status must be running, finished, failed, or unknown");
+        && !List.of("running", "finished", "failed", "stopped", "unknown", "unavailable")
+            .contains(value)) {
+      throw new IllegalArgumentException(
+          "status must be running, finished, failed, stopped, or unknown");
     }
     return value;
   }
