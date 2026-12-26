@@ -1,6 +1,7 @@
 package io.github.michaaels.hop.mcp;
 
 import org.apache.hop.core.exception.HopException;
+import org.apache.hop.core.logging.LogChannel;
 import org.apache.hop.core.logging.LogLevel;
 import org.apache.hop.core.logging.LoggingObject;
 import org.apache.hop.workflow.WorkflowMeta;
@@ -63,6 +64,8 @@ final class HopRemoteWorkflow extends RemoteWorkflowEngine implements HopRemoteR
 
   @Override
   protected void submitToRemoteServer() throws HopException {
+    // Hop gives the log of an earlier run of the workflow to this one; ask for a new one.
+    logChannel = new LogChannel(workflowMeta, getParentLoggingObject(), false, true);
     try {
       super.submitToRemoteServer();
       progress.startedOnServer(getLogChannelId(), containerId);

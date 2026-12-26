@@ -1,8 +1,10 @@
 package io.github.michaaels.hop.mcp;
 
+import java.util.UUID;
 import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.logging.HopLogStore;
 import org.apache.hop.core.logging.LogLevel;
+import org.apache.hop.core.logging.LoggingObject;
 import org.apache.hop.core.variables.IVariables;
 import org.apache.hop.core.variables.Variables;
 import org.apache.hop.pipeline.PipelineMeta;
@@ -33,6 +35,8 @@ final class HopRemotePipeline extends RemotePipelineEngine implements HopRemoteR
     engine.setPluginId(configuration.getEngineRunConfiguration().getEnginePluginId());
     engine.setPipelineRunConfiguration(configuration);
     engine.setPipelineMeta(meta);
+    // Hop gives the log of an earlier run to another with the same parent, or with none.
+    engine.setParent(new LoggingObject("ApacheHopMCP " + UUID.randomUUID()));
     engine.initializeFrom(variables);
     meta.setInternalHopVariables(engine);
     engine.copyParametersFromDefinitions(meta);

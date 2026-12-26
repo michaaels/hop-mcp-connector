@@ -2,6 +2,7 @@ package io.github.michaaels.hop.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -93,8 +94,11 @@ class HopServerIntegrationTest {
     assertEquals(List.of(), setup.get("problems"));
     assertEquals(List.of("remote audit"), setup.get("audit_readable_through"));
 
+    String local = channel(service.execute("query.hpl", "on server", Map.of(), 60));
     Map<String, Object> result = service.execute("query.hpl", "remote", Map.of(), 60, "detailed");
     assertEquals(true, result.get("ok"), result::toString);
+    assertNotEquals(local, channel(result));
+    assertTrue(logOf(local).contains("Read.0"), "The log of an earlier run is kept");
     Map<?, ?> remote = (Map<?, ?>) result.get("remote");
     assertEquals(List.of(), remote.get("problems"));
     String execution = (String) remote.get("audit_execution_id");
@@ -109,10 +113,7 @@ class HopServerIntegrationTest {
     Map<String, Object> log = service.executionLog("remote audit", execution, null, 1024);
     assertEquals(true, log.get("eof"));
     assertTrue(((String) log.get("text")).contains("Finished processing"));
-    String copied =
-        HopLogStore.getAppender()
-            .getBuffer((String) result.get("log_channel_id"), false)
-            .toString();
+    String copied = logOf(channel(result));
     assertTrue(copied.contains("Read.0"), copied);
   }
 
@@ -207,6 +208,16 @@ class HopServerIntegrationTest {
         true);
     Map<String, Object> fixed = service.execute("parent.hwf", "remote", Map.of(), 60);
     assertEquals(true, fixed.get("ok"), fixed::toString);
+    assertTrue(logOf(channel(failed)).contains("ERROR"));
+    assertFalse(logOf(channel(fixed)).contains("ERROR"), "Each run has a log of its own");
+  }
+
+  private static String channel(Map<String, Object> result) {
+    return (String) result.get("log_channel_id");
+  }
+
+  private static String logOf(String channel) {
+    return HopLogStore.getAppender().getBuffer(channel, false).toString();
   }
 
   @Test
