@@ -1,7 +1,6 @@
 package io.github.michaaels.hop.mcp;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.ProxySelector;
 import java.net.Socket;
@@ -11,10 +10,17 @@ import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLContext;
 import org.apache.hop.core.encryption.Encr;
 import org.apache.hop.core.variables.IVariables;
@@ -50,10 +56,16 @@ final class HopServerClient {
 
   private final HopServerMeta server;
   private final IVariables variables;
+  private final Duration requestTimeout;
 
   HopServerClient(HopServerMeta server, IVariables variables) {
+    this(server, variables, REQUEST_TIMEOUT);
+  }
+
+  HopServerClient(HopServerMeta server, IVariables variables, Duration requestTimeout) {
     this.server = server;
     this.variables = variables;
+    this.requestTimeout = requestTimeout;
     keepCertificateVerification();
   }
 
@@ -71,6 +83,27 @@ final class HopServerClient {
       verificationKept = true;
     } catch (NoSuchAlgorithmException unavailable) {
       throw new IllegalStateException("The default TLS context is not available", unavailable);
+    }
+  }
+
+  /**
+   * Ends the wait for something that Hop's own client does. Its thread cannot be stopped while it
+   * reads, so it is left to end with the connection.
+   */
+  static <T> T within(Duration limit, Callable<T> work) throws Exception {
+    FutureTask<T> task = new FutureTask<>(work);
+    Thread thread = new Thread(task, "hop-mcp-connector-server-read");
+    thread.setDaemon(true);
+    thread.start();
+    try {
+      return task.get(limit.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (TimeoutException late) {
+      throw HopServerFailure.of(new HttpTimeoutException("no answer")).exception();
+    } catch (ExecutionException failed) {
+      if (failed.getCause() instanceof Exception cause) throw cause;
+      throw failed;
+    } finally {
+      task.cancel(true);
     }
   }
 
@@ -169,7 +202,7 @@ final class HopServerClient {
     HttpRequest.Builder request =
         HttpRequest.newBuilder(
                 URI.create(new RemoteHopServer(server).constructUrl(variables, path)))
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(requestTimeout)
             .method(
                 method,
                 json == null
@@ -186,23 +219,29 @@ final class HopServerClient {
               + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
     }
     HttpClient client = client();
+    CompletableFuture<HttpResponse<byte[]>> pending =
+        client.sendAsync(
+            request.build(),
+            ignored ->
+                new BoundedBody(maxBytes, "The answer of the Hop server exceeds its size limit"));
     try {
-      HttpResponse<InputStream> response =
-          client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
-      try (InputStream body = response.body()) {
-        byte[] bytes = body.readNBytes(maxBytes + 1);
-        if (bytes.length > maxBytes) {
-          throw new IOException("The answer of the Hop server exceeds its size limit");
-        }
-        return new Answer(response.statusCode(), new String(bytes, StandardCharsets.UTF_8));
-      }
+      // The timeout of the request ends with the headers; this one covers the body as well.
+      HttpResponse<byte[]> response = pending.get(requestTimeout.toMillis(), TimeUnit.MILLISECONDS);
+      return new Answer(response.statusCode(), new String(response.body(), StandardCharsets.UTF_8));
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
       throw interrupted;
-    } catch (IOException failure) {
+    } catch (TimeoutException late) {
+      throw HopServerFailure.of(new HttpTimeoutException("incomplete answer")).exception();
+    } catch (ExecutionException failed) {
+      Throwable failure = failed.getCause();
       HopServerFailure known = HopServerFailure.of(failure);
-      throw known == null ? failure : known.exception();
+      if (known != null) throw known.exception();
+      throw failure instanceof IOException unknown
+          ? unknown
+          : new IOException("The request to the Hop server failed", failure);
     } finally {
+      pending.cancel(true);
       client.shutdownNow();
     }
   }

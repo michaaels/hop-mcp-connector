@@ -21,6 +21,7 @@ final class HopRemoteExecution {
   static final String ENGINE = "Remote";
   private static final Duration LISTENER_TIMEOUT = Duration.ofSeconds(5);
   private static final Duration AUDIT_CLOSE_TIMEOUT = Duration.ofSeconds(3);
+  private static final Duration AUDIT_LOOKUP_TIMEOUT = Duration.ofSeconds(20);
 
   private HopRemoteExecution() {}
 
@@ -148,10 +149,10 @@ final class HopRemoteExecution {
     if (!location.isEmpty() && !serverObjectId.isEmpty() && request.audits() != null) {
       try {
         boolean ended = !timedOut && outcome.problem().isEmpty();
+        Duration wait = ended ? AUDIT_CLOSE_TIMEOUT : Duration.ZERO;
         executionId =
-            request
-                .audits()
-                .find(location, serverObjectId, ended ? AUDIT_CLOSE_TIMEOUT : Duration.ZERO);
+            HopServerClient.within(
+                AUDIT_LOOKUP_TIMEOUT, () -> request.audits().find(location, serverObjectId, wait));
         if (executionId.isEmpty()) {
           problems.add("The run is not in the audit '" + location + "' yet.");
         }

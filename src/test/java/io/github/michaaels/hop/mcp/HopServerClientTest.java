@@ -3,7 +3,9 @@ package io.github.michaaels.hop.mcp;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
@@ -14,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.apache.hop.core.HopClientEnvironment;
 import org.apache.hop.core.variables.Variables;
 import org.apache.hop.server.HopServerMeta;
@@ -102,6 +106,67 @@ class HopServerClientTest {
   }
 
   @Test
+  void boundsTheTimeToReadAnAnswerThatStopsHalfway() throws Exception {
+    CountDownLatch end = new CountDownLatch(1);
+    http.createContext(
+        "/hop",
+        exchange -> {
+          exchange.sendResponseHeaders(200, 1_000);
+          exchange.getResponseBody().write("{\"name\"".getBytes(StandardCharsets.UTF_8));
+          exchange.getResponseBody().flush();
+          try {
+            end.await(30, TimeUnit.SECONDS);
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          }
+          exchange.close();
+        });
+    try {
+      McpException late =
+          assertTimeoutPreemptively(
+              Duration.ofSeconds(10),
+              () ->
+                  assertThrows(
+                      McpException.class,
+                      () -> client(port(), Duration.ofSeconds(1)).readMetadata("server", "x")));
+      assertEquals("HOP_SERVER_TIMEOUT", late.code());
+    } finally {
+      end.countDown();
+    }
+  }
+
+  @Test
+  void endsTheWaitForWhatHopDoesWithoutALimit() throws Exception {
+    assertEquals("read", HopServerClient.within(Duration.ofSeconds(20), () -> "read"));
+    IOException broken = new IOException("broken");
+    assertSame(
+        broken,
+        assertThrows(
+            IOException.class,
+            () ->
+                HopServerClient.within(
+                    Duration.ofSeconds(20),
+                    () -> {
+                      throw broken;
+                    })));
+    CountDownLatch never = new CountDownLatch(1);
+    McpException late =
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(10),
+            () ->
+                assertThrows(
+                    McpException.class,
+                    () ->
+                        HopServerClient.within(
+                            Duration.ofMillis(200),
+                            () -> {
+                              never.await();
+                              return null;
+                            })));
+    assertEquals("HOP_SERVER_TIMEOUT", late.code());
+  }
+
+  @Test
   void failsAtOnceWhenNothingListens() throws Exception {
     int closed = HopServerFixture.freePort();
     assertThrows(
@@ -118,10 +183,16 @@ class HopServerClientTest {
   }
 
   private static HopServerClient client(int port) {
+    return client(port, Duration.ofSeconds(20));
+  }
+
+  private static HopServerClient client(int port, Duration timeout) {
     Variables variables = new Variables();
     variables.setVariable("SERVER_PASSWORD", "secret-value");
     return new HopServerClient(
-        new HopServerMeta("s", "127.0.0.1", "" + port, "cluster", "${SERVER_PASSWORD}"), variables);
+        new HopServerMeta("s", "127.0.0.1", "" + port, "cluster", "${SERVER_PASSWORD}"),
+        variables,
+        timeout);
   }
 
   private void answer(String path, int status, String body) {

@@ -8,6 +8,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -191,11 +192,17 @@ final class HopMetadataMutator {
       throw new IllegalStateException(
           "Mutation transaction limit reached; retry after a transaction expires");
     }
-    client.saveMetadata(type.key, new String(draft.content(), StandardCharsets.UTF_8));
-    requireStored(client, type, name, newSha256);
     String id = UUID.randomUUID().toString();
     Instant expiresAt = Instant.now().plus(HopFileTransactions.TRANSACTION_TTL);
-    serverWrites.put(id, new ServerWrite(serverName, type, name, previous, expiresAt));
+    ServerWrite write = new ServerWrite(serverName, type, name, previous, expiresAt);
+    // Kept from before the write, so that it can be undone however the write ends.
+    serverWrites.put(id, write);
+    try {
+      client.saveMetadata(type.key, new String(draft.content(), StandardCharsets.UTF_8));
+      requireStored(client, type, name, newSha256);
+    } catch (Exception failure) {
+      throw recovered(client, id, write, failure);
+    }
     result.put("applied", true);
     result.put("preview", false);
     result.put("backup", existed ? "protected" : "");
@@ -235,15 +242,7 @@ final class HopMetadataMutator {
               + " rollback.",
           true);
     }
-    String restoredSha256;
-    if (write.previous() == null) {
-      client.deleteMetadata(write.type().key, write.name());
-      restoredSha256 = ProjectFiles.sha256(new byte[0]);
-    } else {
-      restoredSha256 = ProjectFiles.sha256(write.previous());
-      client.saveMetadata(write.type().key, new String(write.previous(), StandardCharsets.UTF_8));
-      requireStored(client, write.type(), write.name(), restoredSha256);
-    }
+    String restoredSha256 = restore(client, write);
     serverWrites.remove(transactionId);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("transaction_id", transactionId);
@@ -254,6 +253,46 @@ final class HopMetadataMutator {
     result.put("atomic_replace_used", false);
     result.put("semantic_event_published", false);
     return result;
+  }
+
+  /** Puts back what the server had before a write, and returns its SHA-256. */
+  private String restore(HopServerClient client, ServerWrite write) throws Exception {
+    if (write.previous() == null) {
+      client.deleteMetadata(write.type().key, write.name());
+      return ProjectFiles.sha256(new byte[0]);
+    }
+    String sha256 = ProjectFiles.sha256(write.previous());
+    client.saveMetadata(write.type().key, new String(write.previous(), StandardCharsets.UTF_8));
+    requireStored(client, write.type(), write.name(), sha256);
+    return sha256;
+  }
+
+  /** Undoes a write that failed or could not be checked, and says how the server was left. */
+  private Exception recovered(
+      HopServerClient client, String transactionId, ServerWrite write, Exception failure) {
+    // A cancelled call must not leave its change on the server either.
+    boolean interrupted = Thread.interrupted();
+    String outcome;
+    try {
+      byte[] current = stored(client, write.type(), write.name());
+      if (!Arrays.equals(current, write.previous())) restore(client, write);
+      serverWrites.remove(transactionId);
+      outcome = "The server has what it had before.";
+    } catch (Exception unrecovered) {
+      failure.addSuppressed(unrecovered);
+      outcome =
+          "The server may have the change. When it answers, preview the object there and undo the"
+              + " change with hop_rollback_mutation and transaction_id "
+              + transactionId
+              + ".";
+    } finally {
+      if (interrupted) Thread.currentThread().interrupt();
+    }
+    if (failure instanceof InterruptedException) return failure;
+    return failure instanceof McpException known
+        ? known.with(outcome)
+        : McpException.execution(
+            "HOP_SERVER_ERROR", "The change on the Hop server did not complete. " + outcome);
   }
 
   private HopServerClient client(String serverName) throws Exception {

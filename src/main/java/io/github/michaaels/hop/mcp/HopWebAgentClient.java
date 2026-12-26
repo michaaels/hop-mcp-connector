@@ -4,13 +4,11 @@ import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapperSupplier;
 import io.modelcontextprotocol.spec.McpSchema;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -18,9 +16,6 @@ import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
-import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
@@ -246,7 +241,7 @@ final class HopWebAgentClient implements AutoCloseable {
     var pending =
         http.sendAsync(
             request.POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(),
-            ignored -> new BoundedBody());
+            ignored -> new BoundedBody(MAX_BYTES, "MCP response exceeds 512 KiB"));
     HttpResponse<byte[]> response;
     try {
       response = pending.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
@@ -476,48 +471,6 @@ final class HopWebAgentClient implements AutoCloseable {
       super("Hop Web HTTP " + status);
       this.status = status;
       this.detail = detail == null ? Map.of() : detail;
-    }
-  }
-
-  private static final class BoundedBody implements HttpResponse.BodySubscriber<byte[]> {
-    private final CompletableFuture<byte[]> body = new CompletableFuture<>();
-    private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-    private Flow.Subscription subscription;
-
-    @Override
-    public CompletionStage<byte[]> getBody() {
-      return body;
-    }
-
-    @Override
-    public void onSubscribe(Flow.Subscription value) {
-      subscription = value;
-      value.request(1);
-    }
-
-    @Override
-    public void onNext(List<ByteBuffer> buffers) {
-      for (var buffer : buffers) {
-        if (buffer.remaining() > MAX_BYTES - bytes.size()) {
-          subscription.cancel();
-          body.completeExceptionally(new IOException("MCP response exceeds 512 KiB"));
-          return;
-        }
-        byte[] chunk = new byte[buffer.remaining()];
-        buffer.get(chunk);
-        bytes.writeBytes(chunk);
-      }
-      subscription.request(1);
-    }
-
-    @Override
-    public void onError(Throwable failure) {
-      body.completeExceptionally(failure);
-    }
-
-    @Override
-    public void onComplete() {
-      body.complete(bytes.toByteArray());
     }
   }
 }

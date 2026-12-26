@@ -43,6 +43,13 @@ final class McpException extends IOException {
     return new McpException(code, "SECURITY", message, false);
   }
 
+  /** The same failure with more to tell. */
+  McpException with(String more) {
+    McpException result = new McpException(code, category, getMessage() + " " + more, retryable);
+    result.initCause(this);
+    return result;
+  }
+
   String code() {
     return code;
   }

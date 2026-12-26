@@ -1026,12 +1026,17 @@ final class HopMetadataAuthoring {
   private static void flatten(
       String path, Object value, Set<String> secrets, Map<String, String> result) {
     if (value instanceof Map<?, ?> map) {
+      Set<String> inside = new LinkedHashSet<>(secrets);
+      // The value of a variable is as secret as its name says.
+      if (!path.isEmpty() && SensitiveData.isSensitiveKey(string(map.get("name")))) {
+        inside.add("value");
+      }
       map.forEach(
           (key, item) -> {
             // The type and name of the object, and the plugin that its block already names.
             boolean identity = path.isEmpty() ? "name".equals(key) : isPluginLabel(key);
             if (!identity) {
-              flatten(path.isEmpty() ? "" + key : path + "." + key, item, secrets, result);
+              flatten(path.isEmpty() ? "" + key : path + "." + key, item, inside, result);
             }
           });
     } else if (value instanceof List<?> list) {

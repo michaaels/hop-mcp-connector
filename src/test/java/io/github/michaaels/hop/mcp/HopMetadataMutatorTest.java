@@ -7,13 +7,19 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.apache.hop.core.HopEnvironment;
 import org.apache.hop.core.database.DatabaseMeta;
 import org.apache.hop.core.encryption.Encr;
@@ -247,6 +253,148 @@ class HopMetadataMutatorTest {
             Map.of(
                 "property", "password", "from", SensitiveData.REDACTED, "to", "${NEW_PASSWORD}")),
         replaced.get("changes"));
+  }
+
+  @Test
+  void hidesTheSecretThatAVariableOfARunHadBefore() throws Exception {
+    String literal = "literal-fixture-token";
+    Path file =
+        Files.createDirectories(project.resolve("metadata/pipeline-run-configuration"))
+            .resolve("r.json");
+    Files.writeString(
+        file,
+        """
+        {"name":"r","engineRunConfiguration":{"Local":{}},"configurationVariables":[
+          {"name":"API_TOKEN","value":"%s","description":""},
+          {"name":"REGION","value":"south","description":""}]}
+        """
+            .formatted(literal));
+    Map<String, String> token = Map.of("name", "API_TOKEN", "value", "${API_TOKEN}");
+    Map<String, String> region = Map.of("name", "REGION", "value", "north");
+    for (List<Map<String, String>> variables :
+        List.of(List.of(token, region), List.of(region, token), List.of(region))) {
+      Map<String, Object> preview =
+          mutator.mutate(
+              "pipeline-run-configuration",
+              "r",
+              Map.of("configurationVariables", variables),
+              null,
+              false);
+      String shown = JsonUtil.toJson(preview);
+      assertFalse(shown.contains(literal), shown);
+      assertTrue(shown.contains(SensitiveData.REDACTED), shown);
+      assertTrue(shown.contains("north") && shown.contains("south"), shown);
+    }
+  }
+
+  @Test
+  void putsBackWhatAServerHadWhenAWriteThereCannotBeChecked() throws Exception {
+    try (MetadataApi server = new MetadataApi()) {
+      metadata
+          .getSerializer(HopServerMeta.class)
+          .save(new HopServerMeta("mini", "127.0.0.1", "" + server.port(), "", ""));
+      mutator.mutateOnServer(
+          "mini", "execution-info-location", "audit", folder("/new"), null, true);
+      String before = server.stored;
+      server.alteredWrites = 1;
+      McpException altered = failedOnServer("/audit", "HOP_SERVER_STORED_SOMETHING_ELSE");
+      assertTrue(altered.getMessage().contains("had before"), altered.getMessage());
+      assertEquals(before, server.stored);
+
+      server.failedReadsAfterWrite = 1;
+      failedOnServer("/audit", "HOP_SERVER_ERROR");
+      assertEquals(before, server.stored);
+
+      server.stored = null;
+      server.alteredWrites = 1;
+      failedOnServer("/audit", "HOP_SERVER_STORED_SOMETHING_ELSE");
+      assertNull(server.stored);
+
+      server.stored = before;
+      server.failedReadsAfterWrite = Integer.MAX_VALUE;
+      McpException unknown = failedOnServer("/audit", "HOP_SERVER_ERROR");
+      server.failedReads = 0;
+      assertTrue(server.stored.contains("/audit"), server.stored);
+      Matcher id = Pattern.compile("[0-9a-f-]{36}").matcher(unknown.getMessage());
+      assertTrue(id.find(), unknown.getMessage());
+      String current =
+          (String)
+              mutator
+                  .mutateOnServer("mini", "execution-info-location", "audit", Map.of(), null, false)
+                  .get("old_sha256");
+      mutator.rollback(id.group(), current);
+      assertEquals(before, server.stored);
+    }
+  }
+
+  private static Map<String, Object> folder(String path) {
+    return Map.of("executionInfoLocation", Map.of("local-folder", Map.of("rootFolder", path)));
+  }
+
+  private McpException failedOnServer(String path, String code) throws Exception {
+    Map<String, Object> changes = folder(path);
+    Map<String, Object> preview =
+        mutator.mutateOnServer("mini", "execution-info-location", "audit", changes, null, false);
+    String sha256 =
+        Boolean.TRUE.equals(preview.get("target_exists"))
+            ? (String) preview.get("old_sha256")
+            : null;
+    McpException failure =
+        assertThrows(
+            McpException.class,
+            () ->
+                mutator.mutateOnServer(
+                    "mini", "execution-info-location", "audit", changes, sha256, true));
+    assertEquals(code, failure.code());
+    return failure;
+  }
+
+  /** The metadata API of a Hop server that alters what it stores or fails to read it back. */
+  private static final class MetadataApi implements AutoCloseable {
+    private final HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    private volatile String stored;
+    private volatile int alteredWrites;
+    private volatile int failedReadsAfterWrite;
+    private volatile int failedReads;
+
+    private MetadataApi() throws IOException {
+      http.createContext("/hop/api/v1/metadata", this::answer);
+      http.start();
+    }
+
+    private int port() {
+      return http.getAddress().getPort();
+    }
+
+    private void answer(HttpExchange exchange) throws IOException {
+      int status = 200;
+      String body = "";
+      if ("POST".equals(exchange.getRequestMethod())) {
+        String sent = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        stored = alteredWrites-- > 0 ? sent.replace("/audit", "/elsewhere") : sent;
+        failedReads = failedReadsAfterWrite;
+        failedReadsAfterWrite = 0;
+      } else if ("DELETE".equals(exchange.getRequestMethod())) {
+        stored = null;
+      } else if (exchange.getRequestURI().getPath().endsWith("/types")) {
+        body = "[]";
+      } else if (failedReads > 0) {
+        failedReads--;
+        status = 500;
+      } else {
+        body = stored == null ? "" : stored;
+        status = stored == null ? 404 : 200;
+      }
+      byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+      exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
+      if (bytes.length > 0) exchange.getResponseBody().write(bytes);
+      exchange.close();
+    }
+
+    @Override
+    public void close() {
+      http.stop(0);
+    }
   }
 
   @Test

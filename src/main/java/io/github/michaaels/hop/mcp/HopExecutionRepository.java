@@ -72,6 +72,7 @@ final class HopExecutionRepository {
   private static final long AUDIT_POLL_MS = 200L;
   private static final String EXPORTED_PACKAGE = "<exported-package>!";
   private static final Duration LISTENER_TIMEOUT = Duration.ofSeconds(5);
+  private static final Duration SERVER_READ_TIMEOUT = Duration.ofMinutes(2);
 
   @FunctionalInterface
   interface LocationAccess {
@@ -814,16 +815,31 @@ final class HopExecutionRepository {
       throw McpException.validation(
           "EXECUTION_LOCATION_INVALID", "The native execution information location is invalid.");
     }
-    boolean remote = location instanceof RemoteExecutionInfoLocation;
+    if (!(location instanceof RemoteExecutionInfoLocation remote)) {
+      return use(location, variables, metadataProvider, action);
+    }
+    try {
+      requireServer(remote, variables, metadataProvider);
+      return HopServerClient.within(
+          SERVER_READ_TIMEOUT, () -> use(location, variables, metadataProvider, action));
+    } catch (Exception failure) {
+      throw explained(failure);
+    }
+  }
+
+  private static Object use(
+      IExecutionInfoLocation location,
+      IVariables variables,
+      IHopMetadataProvider metadataProvider,
+      LocationAction action)
+      throws Exception {
     Exception failure = null;
     try {
-      if (remote)
-        requireServer((RemoteExecutionInfoLocation) location, variables, metadataProvider);
       location.initialize(variables, metadataProvider);
       return action.apply(location);
     } catch (Exception exception) {
-      failure = remote ? explained(exception) : exception;
-      throw failure;
+      failure = exception;
+      throw exception;
     } finally {
       try {
         location.close();
