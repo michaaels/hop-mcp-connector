@@ -128,6 +128,31 @@ class HopMetadataReferenceExtractorTest {
   }
 
   @Test
+  void transformsWithoutTheirPluginNeitherDelayIndexingNorLoseTheirConnection() throws Exception {
+    int transforms = 60;
+    StringBuilder pipeline = new StringBuilder("<pipeline>");
+    for (int i = 0; i < transforms; i++) {
+      pipeline
+          .append("<transform><name>T")
+          .append(i)
+          .append("</name><type>PluginThatIsNotInstalled</type><connection>DWH_")
+          .append(i)
+          .append("</connection></transform>");
+    }
+    var document = HopXml.parse(pipeline.append("</pipeline>").toString());
+    var extractor = new HopMetadataReferenceExtractor(new TestMetadataProvider(), null);
+
+    long started = System.nanoTime();
+    var result = extractor.extract("missing.hpl", document);
+    long elapsedMillis = (System.nanoTime() - started) / 1_000_000L;
+
+    assertEquals(transforms, result.references().size());
+    assertFalse(result.truncated());
+    // Hop sleeps 50 ms for each plugin it cannot find: waiting takes at least 3 seconds here.
+    assertTrue(elapsedMillis < 1_500, "Indexing took " + elapsedMillis + " ms");
+  }
+
+  @Test
   void pipelineAndWorkflowFallbackOnlyReadsExactConnectionLeafProperties() throws Exception {
     HopMetadataReferenceExtractor extractor =
         new HopMetadataReferenceExtractor(new TestMetadataProvider(), null);

@@ -17,7 +17,7 @@ crear pipelines y workflows, y trabajar en el editor que ya conoces.
   <img src="docs/images/mcp-demo.gif" alt="El asistente consulta un proyecto local, construye un flujo en Desktop y edita un proyecto de Hop Web mediante MCP.">
 </picture>
 
-*Ilustración de los tres modos de uso. En 2.6.0, copia el enlace para el modo Web con **Connect Agent**.*
+*Ilustración de los tres modos de uso. Desde 2.6.0, copia el enlace para el modo Web con **Connect Agent**.*
 [Ver imagen estática](docs/images/mcp-demo.png).
 
 ## Qué puedes hacer
@@ -68,7 +68,7 @@ las propiedades que exponen y los permisos habilitados.
 Necesitas **Apache Hop 2.20.x**, **Java 21** y un cliente compatible con MCP.
 
 1. Descarga el ZIP del plugin desde [Releases](https://github.com/michaaels/hop-mcp-connector/releases/latest)
-   o genera `target/hop-mcp-connector-2.6.0.zip` con `mvn -B clean verify`.
+   o genera `target/hop-mcp-connector-2.6.1.zip` con `mvn -B clean verify`.
 2. Cierra Hop y el proceso MCP. En Web, detén Tomcat antes de sustituir
    el plugin. Extrae el ZIP en la raíz de la instalación de Hop:
    quedará en `plugins/misc/hop-mcp-connector/`.
@@ -124,7 +124,7 @@ El MCP local comienza en modo de consulta. Habilita solo lo que necesites:
 | --- | --- |
 | `--allow-mutation` | Crear y editar pipelines y workflows. |
 | `--allow-execution` | Ejecutar flujos y consultar su ejecución. |
-| `--allow-deep-check` | Comprobaciones nativas que pueden contactar sistemas externos. |
+| `--allow-deep-check` | Probar conexiones y comparar esquemas de tablas, que contactan sistemas externos. Con `--allow-execution`, también la comprobación nativa profunda de Hop, que puede ejecutar código de la definición. |
 
 Los cambios usan los objetos nativos de Hop, con vista previa, comprobación
 de versión del archivo, recarga y rollback. Live Sync protege las pestañas
