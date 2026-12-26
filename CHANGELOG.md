@@ -7,6 +7,7 @@
 - Read the stored log of an execution, local or from a Hop server, with `hop_execution_log`. Accept `log_level` in `hop_execute` and `hop_start_execution`. Report stopped runs, their host and their server ID in the execution history.
 - Test Hop servers and audit locations with `hop_test_connection`, and say what to change when a test fails, including common database errors. Name the variables without a value instead of contacting anything.
 - Read the sample rows of audits kept in a folder or on a Hop server with `hop_data_profile`; only the caching locations worked before. Report apart what Hop's data profiling sampler measured, which was mixed with the rows, and list the fields that the transform has.
+- Return the whole execution in `hop_logs` when it gets a channel, with the lines of its transforms and actions, which say why it failed, and start at the end of the log. Before, a session with more than 50 log lines could return an empty page.
 - Fix `hop_environment_diff`, which failed whenever the two definitions used different metadata objects.
 - Correct the Linux command in the README: Hop 2.20 installs `hop`, not `hop.sh`.
 

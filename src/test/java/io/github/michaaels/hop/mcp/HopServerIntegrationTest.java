@@ -18,7 +18,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import javax.net.ssl.SSLContext;
 import org.apache.hop.core.HopEnvironment;
-import org.apache.hop.core.logging.HopLogStore;
 import org.apache.hop.core.variables.Variables;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -98,7 +97,7 @@ class HopServerIntegrationTest {
     Map<String, Object> result = service.execute("query.hpl", "remote", Map.of(), 60, "detailed");
     assertEquals(true, result.get("ok"), result::toString);
     assertNotEquals(local, channel(result));
-    assertTrue(logOf(local).contains("Read.0"), "The log of an earlier run is kept");
+    assertTrue(logOf(local).contains("Read - "), "The log of an earlier run is kept");
     Map<?, ?> remote = (Map<?, ?>) result.get("remote");
     assertEquals(List.of(), remote.get("problems"));
     String execution = (String) remote.get("audit_execution_id");
@@ -183,6 +182,8 @@ class HopServerIntegrationTest {
         true);
     Map<String, Object> failed = service.execute("parent.hwf", "remote", Map.of(), 60);
     assertEquals(false, failed.get("ok"));
+    String local = channel(service.execute("child.hpl", "on server", Map.of(), 60));
+    assertTrue(logOf(local).contains("level=Error, message=Read - "), "It says why it failed");
     String execution = (String) ((Map<?, ?>) failed.get("remote")).get("audit_execution_id");
     Map<?, ?> audited =
         (Map<?, ?>) service.executionDetail("remote audit", execution).get("execution");
@@ -208,7 +209,7 @@ class HopServerIntegrationTest {
         true);
     Map<String, Object> fixed = service.execute("parent.hwf", "remote", Map.of(), 60);
     assertEquals(true, fixed.get("ok"), fixed::toString);
-    assertTrue(logOf(channel(failed)).contains("ERROR"));
+    assertTrue(logOf(channel(failed)).contains("Read.0 - ERROR"));
     assertFalse(logOf(channel(fixed)).contains("ERROR"), "Each run has a log of its own");
   }
 
@@ -216,8 +217,8 @@ class HopServerIntegrationTest {
     return (String) result.get("log_channel_id");
   }
 
-  private static String logOf(String channel) {
-    return HopLogStore.getAppender().getBuffer(channel, false).toString();
+  private String logOf(String channel) {
+    return service.logs(channel, false, -1, 0).toString();
   }
 
   @Test

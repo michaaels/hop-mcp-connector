@@ -13,6 +13,7 @@ import java.util.Set;
 import org.apache.hop.core.logging.HopLogStore;
 import org.apache.hop.core.logging.HopLoggingEvent;
 import org.apache.hop.core.logging.LogLevel;
+import org.apache.hop.core.logging.LoggingRegistry;
 import org.apache.hop.core.variables.IVariables;
 import org.apache.hop.metadata.api.IHopMetadataProvider;
 
@@ -715,22 +716,47 @@ final class HopMcpService implements AutoCloseable {
     return result;
   }
 
+  /** A page of the log of this process, from a cursor on or, without one, up to its end. */
   Map<String, Object> logs(String channelId, boolean includeGeneral, int from, int to) {
     requireExecution();
+    // The transforms and actions of a run have channels of their own, and tell why it failed.
+    List<String> channels =
+        channelId == null || channelId.isBlank()
+            ? null
+            : LoggingRegistry.getInstance().getLogChannelChildren(channelId);
     int last = HopLogStore.getLastBufferLineNr();
-    int start = from < 0 ? Math.max(0, last - 200) : from;
-    int requestedEnd = to <= 0 ? last : Math.min(to, last);
-    int end = Math.min(requestedEnd, start + ProjectFiles.MAX_LOG_EVENTS);
-    if (start < 0 || end < start) throw new IllegalArgumentException("Invalid log cursor range");
+    int start = Math.max(0, from);
+    int end = Math.max(0, to <= 0 ? last : Math.min(to, last));
+    if (end < start) throw new IllegalArgumentException("Invalid log cursor range");
     List<HopLoggingEvent> events =
-        HopLogStore.getLogBufferFromTo(
-            channelId == null || channelId.isBlank() ? null : List.of(channelId),
-            includeGeneral,
-            start,
-            end);
+        HopLogStore.getLogBufferFromTo(channels, includeGeneral, start, end);
+    boolean truncated = events.size() > ProjectFiles.MAX_LOG_EVENTS;
+    if (truncated) {
+      // Look for the cursor that leaves one page: the first one from the end, or the last one.
+      int low = start;
+      int high = end;
+      while (low < high) {
+        int middle = low + (high - low + (from < 0 ? 0 : 1)) / 2;
+        boolean fits =
+            HopLogStore.getLogBufferFromTo(
+                        channels,
+                        includeGeneral,
+                        from < 0 ? middle : start,
+                        from < 0 ? end : middle)
+                    .size()
+                <= ProjectFiles.MAX_LOG_EVENTS;
+        if (from < 0) {
+          if (fits) high = middle;
+          else low = middle + 1;
+        } else if (fits) low = middle;
+        else high = middle - 1;
+      }
+      if (from < 0) start = low;
+      else end = low;
+      events = HopLogStore.getLogBufferFromTo(channels, includeGeneral, start, end);
+    }
     List<Map<String, Object>> rows = new ArrayList<>();
     long returnedBytes = 0;
-    boolean truncated = end < requestedEnd;
     for (HopLoggingEvent event : events) {
       Map<String, Object> row = new LinkedHashMap<>();
       row.put("timestamp", event.getTimeStamp());
@@ -749,7 +775,6 @@ final class HopMcpService implements AutoCloseable {
       rows.add(row);
       returnedBytes += eventBytes;
     }
-    if (rows.size() < events.size()) truncated = true;
     return Map.of(
         "from",
         start,

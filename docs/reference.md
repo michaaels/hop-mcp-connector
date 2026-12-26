@@ -214,6 +214,8 @@ Execution summaries preserve the native `parent_id` and also expose `launched_by
 
 Each execution also carries `host` and `server_object_id`, the ID that a Hop server gave to the run. Its `status` is `stopped` when the record says that the run was halted; Hop Server itself records a stopped run as finished.
 
+`hop_logs` reads the log of the current `hop mcp` process. With `channel_id` it returns an execution with everything it started, such as its transforms. Without `from` it returns the last 50 events; pass the `from` of a page as `to` to read the one before.
+
 `hop_execution_log` returns the log stored with one execution, also from a Hop server. Without `offset` it returns the end of the log, where a failure usually is; follow `next_offset` to read on. The log is redacted before it is divided. At most 4,194,304 characters are read from the start of the log; `complete` is false when there are more.
 
 `hop_data_profile` reads the sample rows that a run stored. The run needs a data profile in its run configuration (`dataProfile`); the name of the transform and its fields select the rows. `stored_fields` lists the fields that the transform has. Statistics cover the sampled rows. `measures` holds what Hop's data profiling sampler measured over every row, such as nulls and minimum and maximum values, for each copy of the transform. `complete` is false until Hop closes the data of the run.

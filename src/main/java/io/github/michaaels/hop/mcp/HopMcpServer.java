@@ -871,9 +871,10 @@ final class HopMcpServer implements AutoCloseable {
                 "include_general",
                 bool("Include general log messages, default true"),
                 "from",
-                logCursor("First log cursor, default last 200"),
+                logCursor("First log cursor; without it, the page ends at to"),
                 "to",
-                logCursor("Last log cursor, default current"),
+                logCursor(
+                    "Last log cursor, default the latest; the from of a page reads the one before"),
                 "max_previous",
                 boundedInteger(
                     1,
@@ -920,7 +921,7 @@ final class HopMcpServer implements AutoCloseable {
         a -> service.stopExecution(s(a, "operation_id")));
     add(
         "hop_logs",
-        "Read a bounded page of redacted events from the logging buffer of this process. For the log of a finished or remote execution use hop_execution_log.",
+        "Read a bounded page of redacted events from the logging buffer of this process: the last ones, or from a cursor on. channel_id selects an execution with everything it started. For the log of a finished or remote execution use hop_execution_log.",
         schema(
             Map.of(
                 "channel_id",
@@ -928,9 +929,10 @@ final class HopMcpServer implements AutoCloseable {
                 "include_general",
                 bool("Include general log messages, default true"),
                 "from",
-                logCursor("First log cursor, default last 200"),
+                logCursor("First log cursor; without it, the page ends at to"),
                 "to",
-                logCursor("Last log cursor, default current")),
+                logCursor(
+                    "Last log cursor, default the latest; the from of a page reads the one before")),
             List.of()),
         a ->
             service.logs(
