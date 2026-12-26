@@ -9,15 +9,22 @@ import io.modelcontextprotocol.json.schema.jackson3.JacksonJsonSchemaValidatorSu
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hop.core.row.RowBuffer;
 import org.apache.hop.core.row.RowMeta;
+import org.apache.hop.core.row.value.ValueMetaBinary;
+import org.apache.hop.core.row.value.ValueMetaDate;
 import org.apache.hop.core.row.value.ValueMetaInteger;
 import org.apache.hop.core.row.value.ValueMetaNumber;
+import org.apache.hop.core.row.value.ValueMetaString;
 import org.apache.hop.execution.Execution;
 import org.apache.hop.execution.ExecutionData;
 import org.apache.hop.execution.ExecutionDataSetMeta;
@@ -84,6 +91,7 @@ class HopExecutionRepositoryTest {
     rowMeta.addValueMeta(new ValueMetaInteger("CUSTOMER_ID"));
     rowMeta.addValueMeta(new ValueMetaNumber("TRAFFIC_MB"));
     ExecutionData data = new ExecutionData();
+    data.setFinished(true);
     data.setDataSets(
         Map.of(
             "rows",
@@ -106,6 +114,84 @@ class HopExecutionRepositoryTest {
     assertEquals(
         15.0,
         ((Number) ((Map<?, ?>) profileFields.get("TRAFFIC_MB")).get("average")).doubleValue());
+  }
+
+  @Test
+  void profilesTheSampledRowsApartFromWhatHopMeasured() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-profile").toRealPath();
+    RowMeta sampled = new RowMeta();
+    sampled.addValueMeta(new ValueMetaDate("DAY"));
+    sampled.addValueMeta(new ValueMetaString("NOTE"));
+    sampled.addValueMeta(new ValueMetaBinary("FILE"));
+    sampled.addValueMeta(new ValueMetaString("PASSWORD"));
+    Date friday = Date.from(Instant.parse("2026-01-02T03:04:05Z"));
+    Date monday = Date.from(Instant.parse("2026-01-05T03:04:05Z"));
+    RowMeta nulls = new RowMeta();
+    nulls.addValueMeta(new ValueMetaInteger("DAY"));
+    RowMeta length = new RowMeta();
+    length.addValueMeta(new ValueMetaInteger("PASSWORD"));
+    ExecutionData data = new ExecutionData();
+    data.setOwnerId("all-transforms");
+    data.setDataSets(
+        Map.of(
+            "FirstOutput/End.0",
+            new RowBuffer(
+                sampled,
+                List.of(
+                    new Object[] {monday, "x".repeat(9_000), new byte[3], "hunter2"},
+                    new Object[] {friday, null, null, "hunter3"})),
+            "End.0: NrNulls-value-DAY",
+            new RowBuffer(nulls, List.<Object[]>of(new Object[] {40L})),
+            "End.0: NrNonNulls-samples-DAY",
+            new RowBuffer(sampled, List.<Object[]>of(new Object[] {friday, null, null, null})),
+            "End.0: MaxLength-value-PASSWORD",
+            new RowBuffer(length, List.<Object[]>of(new Object[] {7L}))));
+    data.setSetMetaData(
+        Map.of(
+            "FirstOutput/End.0",
+            new ExecutionDataSetMeta("FirstOutput/End.0", "x", "End", "0", "First rows"),
+            "End.0: NrNulls-value-DAY",
+            measured("End.0: NrNulls-value-DAY", "DAY"),
+            "End.0: NrNonNulls-samples-DAY",
+            measured("End.0: NrNonNulls-samples-DAY", "DAY"),
+            "End.0: MaxLength-value-PASSWORD",
+            measured("End.0: MaxLength-value-PASSWORD", "PASSWORD")));
+    IExecutionInfoLocation location =
+        fakeLocation(
+            Map.of("run", execution("run", root.resolve("a.hpl").toString(), null, 1L)),
+            Map.of(),
+            Map.of("run", data));
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root), null, null, (name, action) -> action.apply(location));
+
+    Map<String, Object> profile =
+        repository.profile("audit", "run", "end", List.of("day", "NOTE", "FILE", "PASSWORD"));
+    assertSchemaConforms("hop_data_profile", profile);
+    assertEquals(true, profile.get("available"));
+    assertEquals(2L, profile.get("rows_scanned"));
+    assertEquals(List.of("DAY", "NOTE", "FILE", "PASSWORD"), profile.get("stored_fields"));
+    Map<?, ?> fields = (Map<?, ?>) profile.get("fields");
+    Map<?, ?> day = (Map<?, ?>) fields.get("day");
+    assertEquals(false, day.get("complete"));
+    assertEquals(2L, day.get("observed_rows"));
+    assertEquals("2026-01-02T03:04:05Z", day.get("min"));
+    assertEquals("2026-01-05T03:04:05Z", day.get("max"));
+    assertEquals(
+        List.of(Map.of("measure", "nr_nulls", "copy", "0", "value", 40L)), day.get("measures"));
+    assertEquals(
+        512,
+        ((String) ((List<?>) ((Map<?, ?>) fields.get("NOTE")).get("samples")).get(0)).length());
+    assertEquals(List.of("<3 bytes>"), ((Map<?, ?>) fields.get("FILE")).get("samples"));
+    Map<?, ?> secret = (Map<?, ?>) fields.get("PASSWORD");
+    assertEquals(List.of(), secret.get("samples"));
+    assertEquals(List.of(), secret.get("measures"));
+    assertFalse(profile.toString().contains("hunter"));
+  }
+
+  private static ExecutionDataSetMeta measured(String setKey, String field) {
+    return new ExecutionDataSetMeta(
+        setKey, "x", "End", "0", field, "Measure", "Measure of a field");
   }
 
   @Test
@@ -185,9 +271,37 @@ class HopExecutionRepositoryTest {
             null,
             (name, action1) -> action1.apply(fakeLocation(newestFirst, Map.of())));
 
-    assertEquals("workflow", repository.findByServerObjectId("audit", "run-1"));
-    assertEquals("other", repository.findByServerObjectId("audit", "run-2"));
-    assertEquals("", repository.findByServerObjectId("audit", "run-3"));
+    assertEquals("workflow", repository.findByServerObjectId("audit", "run-1", Duration.ZERO));
+    assertEquals("other", repository.findByServerObjectId("audit", "run-2", Duration.ZERO));
+    assertEquals("", repository.findByServerObjectId("audit", "run-3", Duration.ZERO));
+  }
+
+  @Test
+  void waitsUntilTheServerClosesTheAuditOfARun() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-server-close").toRealPath();
+    Execution run = execution("run", root.resolve("a.hpl").toString(), null, 1L);
+    run.setEnvironmentDetails(Map.of("ContainerId", "run-1"));
+    AtomicInteger reads = new AtomicInteger();
+    Map<String, ExecutionState> closing =
+        new HashMap<>() {
+          @Override
+          public ExecutionState get(Object id) {
+            ExecutionState state = state("run", null, false, false, 1L);
+            if (reads.incrementAndGet() >= 3) state.setExecutionEndDate(new Date(2L));
+            return state;
+          }
+        };
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root),
+            null,
+            null,
+            (name, action) -> action.apply(fakeLocation(Map.of("run", run), closing)));
+
+    assertEquals("run", repository.findByServerObjectId("audit", "run-1", Duration.ZERO));
+    assertEquals(1, reads.get());
+    assertEquals("run", repository.findByServerObjectId("audit", "run-1", Duration.ofSeconds(20)));
+    assertEquals(3, reads.get());
   }
 
   @Test
@@ -635,7 +749,12 @@ class HopExecutionRepositoryTest {
               }
               if (name.equals("getExecution")) return executions.get(String.valueOf(args[0]));
               if (name.equals("getExecutionState")) return states.get(String.valueOf(args[0]));
-              if (name.equals("getExecutionData")) return data.get(String.valueOf(args[0]));
+              if (name.equals("getExecutionData")) {
+                ExecutionData stored = data.get(String.valueOf(args[0]));
+                return stored != null && Objects.equals(stored.getOwnerId(), args[1])
+                    ? stored
+                    : null;
+              }
               if (name.equals("getExecutionStateLoggingText")) {
                 ExecutionState state = states.get(String.valueOf(args[0]));
                 String log = state == null ? null : state.getLoggingText();

@@ -117,6 +117,55 @@ class HopServerIntegrationTest {
   }
 
   @Test
+  void readsTheRowsThatTheServerKeptInItsAudit() throws Exception {
+    metadata(
+        "execution-data-profile",
+        "rows",
+        Map.of(
+            "sampler",
+            List.of(
+                Map.of("FirstRowsExecutionDataSampler", Map.of("sampleSize", "2")),
+                Map.of("BasicDataProfilingRowsExecutionDataSampler", Map.of()))));
+    metadata(
+        "pipeline-run-configuration",
+        "on server with rows",
+        Map.of(
+            "engineRunConfiguration",
+            Map.of("Local", Map.of()),
+            "executionInfoLocationName",
+            "audit",
+            "dataProfile",
+            "rows"));
+    metadata("pipeline-run-configuration", "remote rows", remote("mini", "on server with rows"));
+    query("rows.hpl", "SELECT X + 0 AS TOTAL FROM SYSTEM_RANGE(1, 5)");
+    Map<String, Object> result = service.execute("rows.hpl", "remote rows", Map.of(), 60);
+    assertEquals(true, result.get("ok"), result::toString);
+    String execution = (String) ((Map<?, ?>) result.get("remote")).get("audit_execution_id");
+
+    // The server stores the rows right after the last state of the run.
+    await(() -> Boolean.TRUE.equals(profile(execution, "End").get("complete")));
+    Map<?, ?> read = profile(execution, "Read");
+    assertEquals(List.of(1L, 2L), read.get("samples"));
+    assertEquals(List.of(), read.get("measures"));
+    Map<?, ?> end = profile(execution, "End");
+    assertEquals(2L, end.get("observed_rows"));
+    assertTrue(
+        ((List<?>) end.get("measures"))
+            .contains(Map.of("measure", "nr_non_nulls", "copy", "0", "value", 5L)),
+        end::toString);
+  }
+
+  private Map<?, ?> profile(String execution, String transform) {
+    try {
+      Map<String, Object> profile =
+          service.dataProfile("remote audit", execution, transform, List.of("TOTAL"));
+      return (Map<?, ?>) ((Map<?, ?>) profile.get("fields")).get("TOTAL");
+    } catch (Exception failure) {
+      throw new IllegalStateException(failure);
+    }
+  }
+
+  @Test
   void findsAndFixesAWorkflowThatFailsOnTheServer() throws Exception {
     String sha256 = query("child.hpl", "SELEC 7 AS TOTAL");
     service.mutateDefinition(
@@ -354,6 +403,10 @@ class HopServerIntegrationTest {
   }
 
   private static Map<String, Object> remote(String server) {
+    return remote(server, "on server");
+  }
+
+  private static Map<String, Object> remote(String server, String configuration) {
     return Map.of(
         "engineRunConfiguration",
         Map.of(
@@ -362,7 +415,7 @@ class HopServerIntegrationTest {
                 "hop_server",
                 server,
                 "run_config",
-                "on server",
+                configuration,
                 "export_resources",
                 true,
                 "server_poll_delay",

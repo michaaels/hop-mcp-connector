@@ -891,7 +891,7 @@ final class HopMcpServer implements AutoCloseable {
                 iDefault(a, "max_previous", 10)));
     add(
         "hop_data_profile",
-        "Read bounded profiling data already stored by a native Hop Execution Information Location; this tool never executes a pipeline or scans an arbitrary source.",
+        "Read the sample rows of a transform already stored by a native Hop Execution Information Location: statistics of those rows and, in measures, what Hop's data profiling sampler measured over every row. stored_fields names the fields that the transform has; without them, the run needed a data profile in its run configuration. This tool never executes a pipeline or scans an arbitrary source.",
         schema(
             Map.of(
                 "location",
@@ -2617,8 +2617,7 @@ final class HopMcpServer implements AutoCloseable {
             fields(
                 "name",
                     boundedString(
-                        HopEnvironmentDiffService.MAX_VALUE_LENGTH,
-                        "Changed variable name"),
+                        HopEnvironmentDiffService.MAX_VALUE_LENGTH, "Changed variable name"),
                 "before",
                     boundedString(
                         HopEnvironmentDiffService.MAX_VALUE_LENGTH,
@@ -3655,11 +3654,25 @@ final class HopMcpServer implements AutoCloseable {
                 Map.of("type", "integer"),
                 Map.of("type", "boolean"),
                 Map.of("type", "null")));
+    Map<String, Object> measure =
+        schema(
+            fields(
+                "measure",
+                    enumStr(
+                        "min_value",
+                        "max_value",
+                        "nr_nulls",
+                        "nr_non_nulls",
+                        "min_length",
+                        "max_length"),
+                "copy", boundedString(32, "Transform copy"),
+                "value", value),
+            List.of("measure", "copy", "value"));
     Map<String, Object> field =
         schema(
             fields(
-                "available", bool("Whether stored profile rows matched the field"),
-                "observed_rows", nonNegativeInteger("Stored rows observed for the field"),
+                "available", bool("Whether sampled rows or measures of the field are stored"),
+                "observed_rows", nonNegativeInteger("Sampled rows observed for the field"),
                 "nulls", nonNegativeInteger("Null values in observed stored rows"),
                 "distinct", nonNegativeInteger("Observed distinct values"),
                 "distinct_truncated", bool("Whether distinct counting hit its bound"),
@@ -3667,7 +3680,8 @@ final class HopMcpServer implements AutoCloseable {
                 "min", value,
                 "max", value,
                 "average", value,
-                "samples", arrayOf(value, HopExecutionRepository.MAX_PROFILE_SAMPLES)),
+                "samples", arrayOf(value, HopExecutionRepository.MAX_PROFILE_SAMPLES),
+                "measures", arrayOf(measure, HopExecutionRepository.MAX_PROFILE_MEASURES)),
             List.of(
                 "available",
                 "observed_rows",
@@ -3675,7 +3689,8 @@ final class HopMcpServer implements AutoCloseable {
                 "distinct",
                 "distinct_truncated",
                 "complete",
-                "samples"));
+                "samples",
+                "measures"));
     return toolOutputSchema(
         fields(
             "location",
@@ -3695,6 +3710,7 @@ final class HopMcpServer implements AutoCloseable {
                 boundedInteger(
                     0, HopExecutionRepository.MAX_PROFILE_ROWS, "Bounded stored rows inspected"),
             "rows_truncated", bool("Whether stored row inspection hit its bound"),
+            "stored_fields", stringArray(HopExecutionRepository.MAX_PROFILE_FIELDS),
             "fields", boundedObject(field, HopExecutionRepository.MAX_PROFILE_FIELDS)),
         List.of(
             "location",
@@ -3705,6 +3721,7 @@ final class HopMcpServer implements AutoCloseable {
             "data_sets_scanned",
             "rows_scanned",
             "rows_truncated",
+            "stored_fields",
             "fields"));
   }
 

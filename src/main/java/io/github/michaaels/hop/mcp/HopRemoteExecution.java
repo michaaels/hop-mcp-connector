@@ -20,6 +20,7 @@ import org.apache.hop.workflow.config.WorkflowRunConfiguration;
 final class HopRemoteExecution {
   static final String ENGINE = "Remote";
   private static final Duration LISTENER_TIMEOUT = Duration.ofSeconds(5);
+  private static final Duration AUDIT_CLOSE_TIMEOUT = Duration.ofSeconds(3);
 
   private HopRemoteExecution() {}
 
@@ -146,10 +147,17 @@ final class HopRemoteExecution {
     String executionId = "";
     if (!location.isEmpty() && !serverObjectId.isEmpty() && request.audits() != null) {
       try {
-        executionId = request.audits().find(location, serverObjectId);
+        boolean ended = !timedOut && outcome.problem().isEmpty();
+        executionId =
+            request
+                .audits()
+                .find(location, serverObjectId, ended ? AUDIT_CLOSE_TIMEOUT : Duration.ZERO);
         if (executionId.isEmpty()) {
           problems.add("The run is not in the audit '" + location + "' yet.");
         }
+      } catch (InterruptedException cancelled) {
+        Thread.currentThread().interrupt();
+        problems.add("The audit '" + location + "' was not read, because the call was cancelled.");
       } catch (Exception failure) {
         HopServerFailure known = HopServerFailure.of(failure);
         problems.add(

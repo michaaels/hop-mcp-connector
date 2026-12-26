@@ -1,6 +1,7 @@
 package io.github.michaaels.hop.mcp;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Map;
 import org.apache.hop.core.logging.LogLevel;
 import org.apache.hop.core.variables.IVariables;
@@ -26,8 +27,11 @@ record HopRunRequest(
 
   @FunctionalInterface
   interface AuditFinder {
-    /** The id of the execution that a server registered for one of its runs, or an empty text. */
-    String find(String location, String serverObjectId) throws Exception;
+    /**
+     * The id of the execution that a server registered for one of its runs, or an empty text. Waits
+     * up to a time for the audit of the run to be closed.
+     */
+    String find(String location, String serverObjectId, Duration wait) throws Exception;
   }
 
   boolean isPipeline() {

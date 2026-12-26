@@ -5,6 +5,7 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
@@ -16,11 +17,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.row.IRowMeta;
 import org.apache.hop.core.row.RowBuffer;
 import org.apache.hop.core.variables.IVariables;
 import org.apache.hop.execution.Execution;
 import org.apache.hop.execution.ExecutionData;
+import org.apache.hop.execution.ExecutionDataBuilder;
 import org.apache.hop.execution.ExecutionDataSetMeta;
 import org.apache.hop.execution.ExecutionInfoLocation;
 import org.apache.hop.execution.ExecutionState;
@@ -28,6 +31,7 @@ import org.apache.hop.execution.ExecutionStateComponentMetrics;
 import org.apache.hop.execution.ExecutionType;
 import org.apache.hop.execution.IExecutionInfoLocation;
 import org.apache.hop.execution.remote.RemoteExecutionInfoLocation;
+import org.apache.hop.execution.sampler.plugins.dataprof.BasicDataProfilingDataSampler.ProfilingType;
 import org.apache.hop.metadata.api.IHopMetadataProvider;
 import org.apache.hop.metadata.api.IHopMetadataSerializer;
 import org.apache.hop.pipeline.Pipeline;
@@ -57,6 +61,7 @@ final class HopExecutionRepository {
   static final int MAX_PROFILE_TOTAL_DISTINCT = 20_000;
   static final long MAX_PROFILE_CELL_EVALUATIONS = 500_000L;
   static final int MAX_PROFILE_DATA_SETS = 200;
+  static final int MAX_PROFILE_MEASURES = 60;
   static final int MAX_LOG_CHARS = 4 * 1024 * 1024;
   static final int MAX_LOG_CHUNK_BYTES = ProjectFiles.MAX_TEXT_RESPONSE_BYTES;
   static final int DEFAULT_LOG_CHUNK_BYTES = 16 * 1024;
@@ -64,6 +69,7 @@ final class HopExecutionRepository {
   static final int MAX_FILTER_LENGTH = 512;
   // A run is among the newest records when it ends; each record of a remote location is a request.
   private static final int MAX_RUN_LOOKUP = 50;
+  private static final long AUDIT_POLL_MS = 200L;
   private static final String EXPORTED_PACKAGE = "<exported-package>!";
   private static final Duration LISTENER_TIMEOUT = Duration.ofSeconds(5);
 
@@ -105,6 +111,7 @@ final class HopExecutionRepository {
   private static final class FieldStats {
     private final Set<String> distinct = new LinkedHashSet<>();
     private final List<Object> samples = new ArrayList<>();
+    private final List<Map<String, Object>> measures = new ArrayList<>();
     private long observedRows;
     private long nulls;
     private boolean distinctTruncated;
@@ -116,12 +123,13 @@ final class HopExecutionRepository {
 
     private FieldStats() {}
 
-    private void accept(Object value, ProfileBudget budget) {
+    private void accept(Object stored, ProfileBudget budget) {
       observedRows++;
-      if (value == null) {
+      if (stored == null) {
         nulls++;
         return;
       }
+      Object value = plainValue(stored);
       String distinctValue = String.valueOf(value);
       if (!distinct.contains(distinctValue)) {
         if (distinct.size() < MAX_PROFILE_DISTINCT && budget.reserveDistinct()) {
@@ -149,15 +157,33 @@ final class HopExecutionRepository {
       if (textMax == null || text.compareTo(textMax) > 0) textMax = text;
     }
 
+    /** Adds what the data profiling sampler of Hop measured over every row of the field. */
+    private void measure(String setKey, String field, String copy, RowBuffer buffer) {
+      if (measures.size() >= MAX_PROFILE_MEASURES
+          || buffer.getBuffer() == null
+          || buffer.getBuffer().isEmpty()) return;
+      for (ProfilingType type : ProfilingType.values()) {
+        if (!setKey.endsWith(": " + type.name() + "-value-" + field)) continue;
+        Map<String, Object> measure = new LinkedHashMap<>();
+        measure.put(
+            "measure", type.name().replaceAll("([a-z])([A-Z])", "$1_$2").toLowerCase(Locale.ROOT));
+        measure.put("copy", safeText(copy, 32));
+        measure.put("value", plainValue(buffer.getBuffer().get(0)[0]));
+        measures.add(measure);
+        return;
+      }
+    }
+
     private Map<String, Object> toMap(boolean scanComplete) {
       Map<String, Object> result = new LinkedHashMap<>();
-      result.put("available", observedRows > 0);
+      result.put("available", observedRows > 0 || !measures.isEmpty());
       result.put("observed_rows", observedRows);
       result.put("nulls", nulls);
       result.put("distinct", distinct.size());
       result.put("distinct_truncated", distinctTruncated);
       result.put("complete", scanComplete && !distinctTruncated);
       result.put("samples", samples);
+      result.put("measures", measures);
       if (numericMin != null) {
         result.put("min", numberValue(numericMin));
         result.put("max", numberValue(numericMax));
@@ -301,31 +327,49 @@ final class HopExecutionRepository {
     return start;
   }
 
-  /** The execution that a Hop server registered for a run, by the id that it gave to the run. */
-  String findByServerObjectId(String locationName, String serverObjectId) throws Exception {
+  /**
+   * The execution that a Hop server registered for a run, by the id that it gave to the run. A
+   * server closes the audit a moment after the run ends, so this can wait for its last state.
+   */
+  String findByServerObjectId(String locationName, String serverObjectId, Duration wait)
+      throws Exception {
     validateLocation(locationName);
+    long deadline = System.nanoTime() + wait.toNanos();
     return (String)
         locationAccess.with(
             locationName,
             location -> {
-              Set<String> read = new LinkedHashSet<>();
-              for (String id : location.getExecutionIds(true, MAX_RUN_LOOKUP)) {
-                // What a run starts keeps its id too, so the run is the highest record with it.
-                String run = "";
-                for (String candidate = id; candidate != null && read.add(candidate); ) {
-                  Execution execution = location.getExecution(candidate);
-                  if (execution == null) break;
-                  boolean found = serverObjectId.equals(environment(execution, "ContainerId"));
-                  if (found) run = candidate;
-                  ExecutionType type = execution.getExecutionType();
-                  boolean component =
-                      type == ExecutionType.Transform || type == ExecutionType.Action;
-                  candidate = found || component ? execution.getParentId() : null;
+              String run = "";
+              while (true) {
+                if (run.isEmpty()) run = findRun(location, serverObjectId);
+                if (!run.isEmpty()) {
+                  ExecutionState state = location.getExecutionState(run, false);
+                  if (state != null && state.getExecutionEndDate() != null) return run;
                 }
-                if (!run.isEmpty()) return run;
+                if (System.nanoTime() >= deadline) return run;
+                Thread.sleep(AUDIT_POLL_MS);
               }
-              return "";
             });
+  }
+
+  private static String findRun(IExecutionInfoLocation location, String serverObjectId)
+      throws HopException {
+    Set<String> read = new LinkedHashSet<>();
+    for (String id : location.getExecutionIds(true, MAX_RUN_LOOKUP)) {
+      // What a run starts keeps its id too, so the run is the highest record with it.
+      String run = "";
+      for (String candidate = id; candidate != null && read.add(candidate); ) {
+        Execution execution = location.getExecution(candidate);
+        if (execution == null) break;
+        boolean found = serverObjectId.equals(environment(execution, "ContainerId"));
+        if (found) run = candidate;
+        ExecutionType type = execution.getExecutionType();
+        boolean component = type == ExecutionType.Transform || type == ExecutionType.Action;
+        candidate = found || component ? execution.getParentId() : null;
+      }
+      if (!run.isEmpty()) return run;
+    }
+    return "";
   }
 
   Map<String, Object> children(String locationName, String executionId, int maxDepth, int maxNodes)
@@ -496,35 +540,43 @@ final class HopExecutionRepository {
                 throw McpException.validation(
                     "EXECUTION_NOT_FOUND", "The native execution was not found.");
               }
-              ExecutionData data = location.getExecutionData(executionId, null);
+              ExecutionData data = storedRows(location, executionId);
+              Set<String> storedFields = new LinkedHashSet<>();
               long rowsScanned = 0L;
               int dataSetsScanned = 0;
               boolean rowsTruncated = false;
               if (data != null && data.getDataSets() != null) {
                 for (Map.Entry<String, RowBuffer> entry : data.getDataSets().entrySet()) {
-                  if (dataSetsScanned++ >= MAX_PROFILE_DATA_SETS) {
-                    rowsTruncated = true;
-                    break;
-                  }
-                  RowBuffer buffer = entry.getValue();
                   ExecutionDataSetMeta meta =
                       data.getSetMetaData() == null
                           ? null
                           : data.getSetMetaData().get(entry.getKey());
-                  if (!matchesTransform(meta, transform)
-                      || buffer == null
-                      || buffer.getRowMeta() == null) continue;
+                  if (!matchesTransform(meta, transform)) continue;
+                  String profiled = meta == null ? null : meta.getFieldName();
+                  boolean measured = profiled != null && !profiled.isEmpty();
+                  FieldStats fieldStats = measured ? statsOf(stats, profiled) : null;
+                  if (measured && fieldStats == null) continue;
+                  if (dataSetsScanned >= MAX_PROFILE_DATA_SETS) {
+                    rowsTruncated = true;
+                    break;
+                  }
+                  dataSetsScanned++;
+                  RowBuffer buffer = entry.getValue();
+                  if (buffer == null || buffer.getRowMeta() == null) continue;
+                  if (measured) {
+                    // Hop's own profile of a field: a measure, or rows that repeat the sample.
+                    fieldStats.measure(entry.getKey(), profiled, meta.getCopyNr(), buffer);
+                    continue;
+                  }
                   IRowMeta rowMeta = buffer.getRowMeta();
+                  for (String name : rowMeta.getFieldNames()) {
+                    if (storedFields.size() < MAX_PROFILE_FIELDS)
+                      storedFields.add(safeText(name, 512));
+                  }
                   List<Object[]> rows = buffer.getBuffer() == null ? List.of() : buffer.getBuffer();
                   Map<String, Integer> fieldIndexes = new LinkedHashMap<>();
                   for (String field : stats.keySet()) {
                     int index = rowMeta.indexOfValue(field);
-                    if (index < 0
-                        && meta != null
-                        && field.equalsIgnoreCase(String.valueOf(meta.getFieldName()))
-                        && rowMeta.size() == 1) {
-                      index = 0;
-                    }
                     if (index >= 0) fieldIndexes.put(field, index);
                   }
                   if (fieldIndexes.isEmpty()) continue;
@@ -556,15 +608,18 @@ final class HopExecutionRepository {
               Map<String, Object> fieldOutput = new LinkedHashMap<>();
               boolean profileAvailable = false;
               for (Map.Entry<String, FieldStats> field : stats.entrySet()) {
-                Map<String, Object> value = field.getValue().toMap(!rowsTruncated);
+                Map<String, Object> value =
+                    field.getValue().toMap(!rowsTruncated && data != null && data.isFinished());
                 profileAvailable |= Boolean.TRUE.equals(value.get("available"));
                 if (SensitiveData.isSensitiveKey(field.getKey())) {
                   value.remove("min");
                   value.remove("max");
                   value.remove("average");
                   value.put("samples", List.of());
+                  value.put("measures", List.of());
                 } else {
                   value.put("samples", SensitiveData.redactValue(value.get("samples")));
+                  value.put("measures", SensitiveData.redactValue(value.get("measures")));
                 }
                 fieldOutput.put(safeText(field.getKey(), 512), value);
               }
@@ -577,6 +632,7 @@ final class HopExecutionRepository {
               result.put("data_sets_scanned", dataSetsScanned);
               result.put("rows_scanned", rowsScanned);
               result.put("rows_truncated", rowsTruncated);
+              result.put("stored_fields", List.copyOf(storedFields));
               result.put("fields", fieldOutput);
               return result;
             });
@@ -707,6 +763,29 @@ final class HopExecutionRepository {
     long start = epoch(execution.getExecutionStartDate());
     if (fromEpochMs != null && start < fromEpochMs) return false;
     return toEpochMs == null || start <= toEpochMs;
+  }
+
+  /** A local run keeps the rows of its transforms together; other engines, a set for each one. */
+  private static ExecutionData storedRows(IExecutionInfoLocation location, String executionId)
+      throws HopException {
+    ExecutionData together =
+        location.getExecutionData(executionId, ExecutionDataBuilder.ALL_TRANSFORMS);
+    return together == null ? location.getExecutionData(executionId, null) : together;
+  }
+
+  private static FieldStats statsOf(Map<String, FieldStats> stats, String field) {
+    for (Map.Entry<String, FieldStats> entry : stats.entrySet()) {
+      if (entry.getKey().equalsIgnoreCase(field)) return entry.getValue();
+    }
+    return null;
+  }
+
+  /** A bounded value that JSON can hold; dates in ISO format, so that they also sort as text. */
+  private static Object plainValue(Object value) {
+    if (value == null || value instanceof Number || value instanceof Boolean) return value;
+    if (value instanceof Date date) return Instant.ofEpochMilli(date.getTime()).toString();
+    if (value instanceof byte[] bytes) return "<" + bytes.length + " bytes>";
+    return safeText(String.valueOf(value), 512);
   }
 
   private static boolean matchesTransform(ExecutionDataSetMeta metadata, String transform) {
