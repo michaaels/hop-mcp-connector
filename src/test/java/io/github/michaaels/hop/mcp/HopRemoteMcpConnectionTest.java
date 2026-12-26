@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.catalina.Wrapper;
@@ -262,6 +263,7 @@ class HopRemoteMcpConnectionTest {
         var first = new Socket(fixture.uri.getHost(), fixture.uri.getPort());
         var second = new Socket(fixture.uri.getHost(), fixture.uri.getPort())) {
       String body = request("tools/call", Map.of("name", "hop_config", "arguments", Map.of()));
+      var held = new LinkedHashMap<Socket, BufferedReader>();
       for (var socket : List.of(first, second)) {
         socket.setSoTimeout(5000);
         String headers =
@@ -270,29 +272,29 @@ class HopRemoteMcpConnectionTest {
                 + "\r\nMcp-Session-Id: "
                 + fixture.session
                 + "\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream"
-                + "\r\nMCP-Protocol-Version: 2025-11-25\r\nConnection: close\r\nContent-Length: "
+                + "\r\nMCP-Protocol-Version: 2025-11-25\r\nConnection: close"
+                + "\r\nExpect: 100-continue\r\nContent-Length: "
                 + body.getBytes(StandardCharsets.UTF_8).length
                 + "\r\n\r\n";
-        socket
-            .getOutputStream()
-            .write((headers + body.substring(0, 1)).getBytes(StandardCharsets.UTF_8));
+        socket.getOutputStream().write(headers.getBytes(StandardCharsets.UTF_8));
         socket.getOutputStream().flush();
+        var response =
+            new BufferedReader(
+                new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+        // The 100 proves that this request holds its permit. Any request sent before both are held
+        // could take the second permit and leave this one with the 429.
+        String interim = response.readLine();
+        assertTrue(interim.startsWith("HTTP/1.1 100"), interim);
+        assertEquals("", response.readLine());
+        held.put(socket, response);
       }
-      long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
-      int status;
-      do {
-        status = fixture.send(body, fixture.session, null).statusCode();
-      } while (status == 200 && System.nanoTime() < deadline);
-      assertEquals(429, status);
+      assertEquals(429, fixture.send(body, fixture.session, null).statusCode());
       fixture.connection.close();
       assertEquals(404, fixture.send(body, fixture.session, null).statusCode());
-      for (var socket : List.of(first, second)) {
-        socket.getOutputStream().write(body.substring(1).getBytes(StandardCharsets.UTF_8));
-        socket.getOutputStream().flush();
-        String statusLine =
-            new BufferedReader(
-                    new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
-                .readLine();
+      for (var request : held.entrySet()) {
+        request.getKey().getOutputStream().write(body.getBytes(StandardCharsets.UTF_8));
+        request.getKey().getOutputStream().flush();
+        String statusLine = request.getValue().readLine();
         assertTrue(statusLine.startsWith("HTTP/1.1 200"), statusLine);
       }
     }
@@ -491,6 +493,8 @@ class HopRemoteMcpConnectionTest {
       for (var child : tomcat.getHost().findChildren()) {
         for (var wrapper : child.findChildren()) ((Wrapper) wrapper).setAsyncSupported(false);
       }
+      // Answer "Expect: 100-continue" when the service starts reading the body, not on arrival.
+      assertTrue(tomcat.getConnector().setProperty("continueResponseTiming", "onRead"));
       tomcat.start();
       var broker = new HopLiveUiEventBroker(root);
       ui = broker.openSession("web");

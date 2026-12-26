@@ -220,7 +220,10 @@ class HopMcpServerStdioTest {
         requests.println(
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}");
         requests.println("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
-        Map<String, Map<String, Object>> schemas = extractOutputSchemas(responses.readResponse());
+        String tools = responses.readResponse();
+        assertTrue(tools.contains("hop_schema_compare"), tools);
+        assertFalse(tools.contains("hop_deep_check"), tools);
+        Map<String, Map<String, Object>> schemas = extractOutputSchemas(tools);
         requests.println(toolCall(3, "hop_test_connection", "{\"name\":\"WAREHOUSE\"}"));
         String response = responses.readResponse();
         assertResponseId(response, 3);
@@ -342,7 +345,9 @@ class HopMcpServerStdioTest {
         assertTrue(tools.contains("hop_resolve_configuration"), tools);
         assertTrue(tools.contains("hop_mutate_definition"), tools);
         assertFalse(tools.contains("hop_web_request"), tools);
-        assertTrue(tools.contains("readOnlyHint"), tools);
+        assertEquals(false, annotations(tools, "hop_deep_check").get("readOnlyHint"));
+        assertEquals(true, annotations(tools, "hop_deep_check").get("destructiveHint"));
+        assertEquals(true, annotations(tools, "hop_validate").get("readOnlyHint"));
         assertTrue(tools.contains("outputSchema"), tools);
         assertTrue(tools.getBytes(StandardCharsets.UTF_8).length <= 512 * 1024);
         Map<String, Map<String, Object>> outputSchemas = extractOutputSchemas(tools);
@@ -1081,6 +1086,16 @@ class HopMcpServerStdioTest {
         + "\",\"arguments\":"
         + arguments
         + "}}";
+  }
+
+  private static Map<String, Object> annotations(String response, String toolName)
+      throws Exception {
+    Map<String, Object> result = objectValue(parseObject(response).get("result"));
+    for (Object toolValue : (List<?>) result.get("tools")) {
+      Map<String, Object> tool = objectValue(toolValue);
+      if (toolName.equals(tool.get("name"))) return objectValue(tool.get("annotations"));
+    }
+    throw new AssertionError("Tool was not announced: " + toolName);
   }
 
   private static Map<String, Map<String, Object>> extractOutputSchemas(String response)

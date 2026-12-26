@@ -42,6 +42,8 @@ diagnostics changes, their response fields and verification scope.
 
 For local `hop mcp`, inspection and structural validation are available by default. Deep checks, execution, authoring/mutation, and Hop Web tools are omitted from `tools/list` unless their respective flags are enabled. The service layer also checks authorization before deep checks, execution, writes, and web requests. In Hop Web, a short-lived link from the enabled editor authorizes the paired agent to inspect and edit its project. Execution, deep checks and the Web proxy remain disabled. See the [remote connection guide](remote-hop-web.md).
 
+`hop_deep_check` needs `--allow-execution` as well as `--allow-deep-check`. Hop's native check evaluates JavaScript start scripts, and resolving fields calls User Defined Java Class methods, also in nested pipelines, so it can run whatever code a definition holds. Use `hop_validate` for a structural check that runs nothing.
+
 In `hop_config`, `read_only` is true only when all four opt-in groups are disabled. Enabling deep checks, execution, or read-only Hop Web access also makes it false; use `definition_write_enabled` and the individual `allow_*` fields to identify which capability is authorized.
 
 Run-configuration reads redact secrets propagated through `${...}` and `%%...%%` aliases. Dependency inspection follows only referenced names, up to 100 distinct names and 4096 characters per inspected value. Opaque native resolver/hex expressions and values whose dependencies cannot be checked within those limits are withheld conservatively. Metadata reads also redact values in named-variable rows when their names identify secrets. Nested metadata output uses finite shared schema definitions with the existing depth and collection limits.
@@ -50,6 +52,7 @@ Run-configuration reads redact secrets propagated through `${...}` and `%%...%%`
 hop mcp --root <project>
 hop mcp --root <project> --allow-deep-check
 hop mcp --root <project> --allow-execution
+hop mcp --root <project> --allow-deep-check --allow-execution
 hop mcp --root <project> --allow-mutation
 hop mcp --root <project> --allow-web-api --web-url http://127.0.0.1:8080/hop
 ```
@@ -80,6 +83,7 @@ Released-version rows record their original targets; the current development tar
 | 2.2.5 | 2.19.0 compile baseline; 2.20.0-SNAPSHOT profile | 21 | 2.0.1 | 2025-11-25 |
 | 2.2.6 | 2.19.0 compile baseline; 2.20.0-SNAPSHOT profile | 21 | 2.0.1 | 2025-11-25 |
 | 2.6.0 | 2.20.x only; compile baseline 2.20.0 | 21 | 2.2.0 | 2025-11-25 |
+| 2.6.1 | 2.20.x only; compile baseline 2.20.0 | 21 | 2.2.0 | 2025-11-25 |
 
 The connector uses the SDK interfaces for protocol revision `2025-11-25`. The SDK provides a separate API for revision `2026-07-28`. Current development targets Apache Hop 2.20.0 with Java 21. CI is configured to verify the Hop 2.20.0 archive checksum, install the Marketplace ZIP into a clean distribution, and exercise native STDIO acceptance. Installation through the published Hop Marketplace catalog requires post-release verification.
 
@@ -113,7 +117,7 @@ See [CHANGELOG.md](../CHANGELOG.md) for the full history, [RELEASE_NOTES.md](../
 
 ## Installation
 
-Build the Marketplace ZIP and CycloneDX SBOM with `mvn -B clean verify`. This development checkout builds `target/hop-mcp-connector-2.6.0.zip`. SBOM files are `target/bom.json` and `target/bom.xml`. Extract the ZIP at the Hop installation root or use the repository/catalog metadata in `marketplace/`. Restart Hop, then run `hop mcp --help`.
+Build the Marketplace ZIP and CycloneDX SBOM with `mvn -B clean verify`. This development checkout builds `target/hop-mcp-connector-2.6.1.zip`. SBOM files are `target/bom.json` and `target/bom.xml`. Extract the ZIP at the Hop installation root or use the repository/catalog metadata in `marketplace/`. Restart Hop, then run `hop mcp --help`.
 
 Hop runtime libraries (`hop-core`, `hop-engine`, and `hop-ui`) are provided by Hop and are not included in the ZIP. The ZIP includes the project license and notice.
 
@@ -136,7 +140,8 @@ Add only the authorization flags required for the intended workflow.
 | Core | `hop_config`, `hop_capabilities`, `hop_live_ui_status` | enabled |
 | Inspect | `hop_plugins`, `hop_metadata_types`, `hop_metadata_list`, `hop_metadata_get`, `hop_metadata_dependencies`, `hop_resolve_configuration`, `hop_definition_diff`, `hop_impact_analysis`, `hop_environment_diff`, `hop_runtime_metrics`, `hop_catalog`, `hop_list_definitions`, `hop_inspect`, `hop_context`, `hop_component`, `hop_component_lineage`, `hop_read_text`, `hop_search`, `hop_find_table`, `hop_dependencies` | enabled |
 | Validate | `hop_validate` | enabled |
-| Deep check | `hop_deep_check`, `hop_test_connection`, `hop_schema_compare` | `--allow-deep-check` |
+| Deep check | `hop_test_connection`, `hop_schema_compare` | `--allow-deep-check` |
+| Deep check that can run code | `hop_deep_check` | `--allow-deep-check` and `--allow-execution` |
 | Author | `hop_component_types`, `hop_component_schema`, `hop_prepare_correction_plan`, `hop_apply_correction_plan`, `hop_correction_plan_status`, `hop_mutate_definition`, `hop_rollback_mutation` | `--allow-mutation` |
 | Execute | `hop_test_definition`, `hop_execute`, `hop_start_execution`, `hop_execution_status`, `hop_execution_history`, `hop_execution_detail`, `hop_execution_children`, `hop_execution_metrics`, `hop_diagnose_execution`, `hop_data_profile`, `hop_stop_execution`, `hop_logs` | `--allow-execution`; the optional deep-check phase also requires `--allow-deep-check` |
 | Web | `hop_web_request` | `--allow-web-api` |
@@ -199,6 +204,8 @@ Asynchronous status includes `native_worker_active`, which tracks the connector'
 
 Execution summaries preserve the native `parent_id` and also expose `launched_by_id`, `owner_execution_id`, and `parent_relationship`. Hop 2.20 records with an explicit launcher distinguish their owning execution from the launching action/transform. A parent-only record remains `unresolved`: old documents can still use the component ID as their parent. The connector uses the native 2.20 launcher API and returns `EXECUTION_RELATIONSHIP_UNAVAILABLE` if that API fails.
 
+`hop_execution_history` lists top-level runs, newest first: executions without a parent, and pipeline or workflow runs whose parent and launcher are not recorded in that location. A remote run configuration produces the second kind: Hop Server records the run with the `parent_id` of a launcher that exists only on the client. The server reads the definition from an exported package, so its `path` is `<exported-package>!<definition>`; the temporary server path is not returned. One call lists at most 10,000 native IDs and reads at most 1,000 top-level runs and 1,000 other executions. When a limit is reached, up to 1,000 runs without a parent are still listed, `scan_truncated` is true and `count_complete` is false, because an older run with an unrecorded launcher may be missing. `has_more` is true only when another page or more runs exist.
+
 Child traversal indexes at most 1,000 native execution IDs plus the requested root, reads state only for returned children, and retains the 200-node/32-depth output bounds. Each child includes `via_execution_id` and a `relationship` of `parent` or `launcher`, identifying the edge used for its depth. `scanned`, `scan_truncated`, and `truncated` distinguish an incomplete native scan from a complete small tree. Native location implementations may perform their own internal work while answering bounded API calls; the connector does not claim to control their storage or JDBC implementation.
 
 ## Production ETL operations
@@ -213,7 +220,7 @@ The metadata tools use Apache Hop's native metadata provider, serializers, and m
 
 `hop_impact_analysis` builds a bounded project-local graph from exactly one table, metadata or definition selector. It combines project dependencies, metadata matches, table references, pipeline/workflow references and structural component lineage. `max_depth`, `max_edges` and `max_results` make the traversal explicit; unresolved or out-of-root references are omitted and truncation is reported.
 
-`hop_metadata_dependencies` and `hop_impact_analysis` share one incremental definition index. It carries filesystem attributes from the bounded walk, uses size/mtime/file key as a change stamp, and reparses only changed or invalidated definitions. Concurrent readers share a generation-aware refresh; a mutation during a refresh remains dirty for the next published generation. Typed references prefer native Hop dependencies, then `@HopMetadataProperty` values, then clearly marked exact-leaf XML fallback. The fallback does not search SQL, descriptions, notes, or component names.
+`hop_metadata_dependencies` and `hop_impact_analysis` share one incremental definition index. It carries filesystem attributes from the bounded walk, uses size/mtime/file key as a change stamp, and reparses only changed or invalidated definitions. Concurrent readers share a generation-aware refresh; a mutation during a refresh remains dirty for the next published generation. Typed references prefer native Hop dependencies, then `@HopMetadataProperty` values, then clearly marked exact-leaf XML fallback. A transform whose plugin is not installed goes straight to the fallback, without the 50 ms Hop waits for a plugin it cannot find. The fallback does not search SQL, descriptions, notes, or component names.
 
 `hop_runtime_metrics` is read-only and enabled by default. It returns instance-local index counters and last refresh measurements, plus connection/schema worker counters and a `HEALTHY`/`DEGRADED` state shared by the classloader/JVM. A cancelled call that still runs keeps the worker degraded; new connection/schema checks receive retryable `DEEP_CHECK_WORKER_UNHEALTHY` until it exits. These worker counters do not automatically include `hop_deep_check` or execution. The JDBC global-state guard restores its changes when a call exits, but cannot isolate concurrent changes made by other Hop operations. Metrics do not include project content, environment variables, connection details, or arbitrary system properties.
 
@@ -285,7 +292,7 @@ The CI workflow also checks the Marketplace ZIP layout, license and notice files
 
 No official MCP Registry `server.json` is included: the registry's current package types do not include Apache Hop Marketplace ZIPs. MCPB is a separate package format and is not used to label this Marketplace artifact.
 
-Inspect the development package with `unzip -l target/hop-mcp-connector-2.6.0.zip`. It must contain `plugins/misc/hop-mcp-connector/`, `LICENSE`, and `NOTICE`. Hop provides its runtime JARs.
+Inspect the development package with `unzip -l target/hop-mcp-connector-2.6.1.zip`. It must contain `plugins/misc/hop-mcp-connector/`, `LICENSE`, and `NOTICE`. Hop provides its runtime JARs.
 
 ## Security reporting
 

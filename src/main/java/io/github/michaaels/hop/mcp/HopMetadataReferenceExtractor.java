@@ -12,8 +12,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.apache.hop.core.plugins.PluginRegistry;
+import org.apache.hop.core.plugins.TransformPluginType;
 import org.apache.hop.core.variables.IVariables;
 import org.apache.hop.core.variables.Variables;
+import org.apache.hop.core.xml.XmlHandler;
 import org.apache.hop.metadata.api.HopMetadata;
 import org.apache.hop.metadata.api.HopMetadataProperty;
 import org.apache.hop.metadata.api.HopMetadataPropertyType;
@@ -62,7 +65,9 @@ final class HopMetadataReferenceExtractor {
           NodeList children = document.getDocumentElement().getChildNodes();
           for (int index = 0; index < children.getLength(); index++) {
             Node child = children.item(index);
-            if (child instanceof Element element && "transform".equals(element.getTagName())) {
+            if (child instanceof Element element
+                && "transform".equals(element.getTagName())
+                && hasInstalledPlugin(element)) {
               transforms.add(new TransformMeta(element, metadataProvider));
             }
           }
@@ -94,6 +99,18 @@ final class HopMetadataReferenceExtractor {
 
     addTextFallback(document, typeKeys, references, truncated);
     return new Result(List.copyOf(references.values()), truncated[0]);
+  }
+
+  /**
+   * TransformMeta waits 50 ms for every plugin it cannot find, in case it is still being
+   * registered. Hop registers its plugins before the index runs, so ask without waiting. A
+   * transform without its plugin has no native references to offer; the XML fallback still reads
+   * its connections.
+   */
+  private static boolean hasInstalledPlugin(Element transform) {
+    String pluginId = XmlHandler.getTagValue(transform, "type");
+    return PluginRegistry.getInstance().findPluginWithId(TransformPluginType.class, pluginId)
+        != null;
   }
 
   private Map<HopMetadataPropertyType, List<String>> metadataKeysByType() {
