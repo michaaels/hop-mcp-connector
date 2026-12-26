@@ -2618,7 +2618,7 @@ final class HopMcpServer implements AutoCloseable {
                 "name",
                     boundedString(
                         HopEnvironmentDiffService.MAX_VALUE_LENGTH,
-                        "Changed variable or metadata key"),
+                        "Changed variable name"),
                 "before",
                     boundedString(
                         HopEnvironmentDiffService.MAX_VALUE_LENGTH,
@@ -2629,6 +2629,23 @@ final class HopMcpServer implements AutoCloseable {
                         "Non-sensitive value after the change"),
                 "redacted", bool("Whether one of the compared values was redacted")),
             List.of("name", "before", "after", "redacted"));
+    Map<String, Object> referenceChange =
+        schema(
+            fields(
+                "path",
+                    boundedString(
+                        HopEnvironmentDiffService.MAX_VALUE_LENGTH,
+                        "Element path of the metadata reference in the definition"),
+                "before",
+                    boundedString(
+                        HopEnvironmentDiffService.MAX_VALUE_LENGTH,
+                        "Non-sensitive value before the change"),
+                "after",
+                    boundedString(
+                        HopEnvironmentDiffService.MAX_VALUE_LENGTH,
+                        "Non-sensitive value after the change"),
+                "redacted", bool("Whether one of the compared values was redacted")),
+            List.of("path", "before", "after", "redacted"));
     Map<String, Object> propertyChange =
         schema(
             fields(
@@ -2685,7 +2702,7 @@ final class HopMcpServer implements AutoCloseable {
             "profiles", schema(fields("a", profile, "b", profile), List.of("a", "b")),
             "variables_changed", arrayOf(valueChange, HopEnvironmentDiffService.MAX_CHANGES),
             "metadata_references_changed",
-                arrayOf(valueChange, HopEnvironmentDiffService.MAX_CHANGES),
+                arrayOf(referenceChange, HopEnvironmentDiffService.MAX_CHANGES),
             "run_configuration_changed",
                 arrayOf(propertyChange, HopEnvironmentDiffService.MAX_CHANGES),
             "parameter_defaults_changed",
