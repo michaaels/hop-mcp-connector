@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.6.1 - 2026-12-26
 
 - Security: require `--allow-execution` as well as `--allow-deep-check` for `hop_deep_check`, and stop advertising it as read-only. Hop's native check runs JavaScript start scripts and User Defined Java Class methods, also in nested pipelines, so versions up to 2.6.0 let a client run code from a definition with `--allow-deep-check` alone. `hop_test_connection` and `hop_schema_compare` still need only `--allow-deep-check`. Clients that use `hop_deep_check` must now start the server with both options.
 - List runs launched from another Hop, such as those of a remote run configuration, in `hop_execution_history`. Hop Server records them with a parent that exists only on the client, so they were left out. Report their path as `<exported-package>!<definition>` instead of the server's temporary path. Keep the reads bounded, and signal with `scan_truncated` and `count_complete` when an older one may be missing.
