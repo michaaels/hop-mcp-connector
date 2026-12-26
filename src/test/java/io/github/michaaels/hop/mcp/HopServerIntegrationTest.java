@@ -259,6 +259,7 @@ class HopServerIntegrationTest {
     assertEquals(serverHome.resolve("a").toString(), server.auditFolder("undo"));
     assertThrows(
         IllegalArgumentException.class, () -> onServer("undo", server.folder("b"), null, true));
+    assertEquals(false, onServer("undo", server.folder("a"), null, true).get("changed"));
     Map<String, Object> changed = onServer("undo", server.folder("b"), first, true);
     assertEquals(serverHome.resolve("b").toString(), server.auditFolder("undo"));
 

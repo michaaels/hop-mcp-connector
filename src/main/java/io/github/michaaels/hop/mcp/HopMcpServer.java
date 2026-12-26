@@ -290,7 +290,7 @@ final class HopMcpServer implements AutoCloseable {
         a -> service.metadataSchema(s(a, "type"), sDefault(a, "plugin_id", null)));
     add(
         "hop_mutate_metadata",
-        "Preview, create or change one of the metadata objects that hop_metadata_schema describes. object holds only what changes, in the shape Hop stores. A password only takes a variable such as ${DB_PASSWORD}. An existing object needs expected_sha256 when apply=true; undo with hop_rollback_mutation.",
+        "Preview, create or change one of the metadata objects that hop_metadata_schema describes. object holds only what changes, in the shape Hop stores. A password only takes a variable such as ${DB_PASSWORD}. To change an existing object, apply=true needs expected_sha256; undo with hop_rollback_mutation.",
         metadataMutationInputSchema(),
         a ->
             service.mutateMetadata(
@@ -592,9 +592,9 @@ final class HopMcpServer implements AutoCloseable {
                 "deep_check",
                 bool("Run the opt-in native Hop checker, default false"),
                 "execute",
-                bool("Execute locally only after requested validation phases pass, default false"),
+                bool("Execute only after requested validation phases pass, default false"),
                 "run_configuration",
-                boundedString(256, "Local run configuration name, default local"),
+                boundedString(256, runConfigurationHelp()),
                 "parameters",
                 stringMapSchema("Optional named parameter values"),
                 "timeout_seconds",

@@ -178,6 +178,14 @@ class HopMetadataMutatorTest {
     assertEquals(false, result.get("applied"));
     assertEquals(sha256, result.get("new_sha256"));
     assertEquals("{\"hostname\":\"h\",\"name\":\"s\",\"port\":\"8181\"}", Files.readString(file));
+    // Asking again for what is already there needs no version, because it writes nothing.
+    assertEquals(result, mutator.mutate("server", "s", Map.of("hostname", "h"), null, true));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mutator.mutate("server", "s", Map.of("hostname", "other"), null, true));
+    assertThrows(
+        McpException.class,
+        () -> mutator.mutate("server", "s", Map.of("hostname", "h"), "0".repeat(64), true));
   }
 
   @Test

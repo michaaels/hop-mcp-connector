@@ -70,7 +70,6 @@ final class HopMetadataMutator {
     boolean existed = Files.exists(file, LinkOption.NOFOLLOW_LINKS);
     byte[] previous = existed ? files.readBytes(files.resolveForWrite(relative)) : null;
     String oldSha256 = ProjectFiles.sha256(existed ? previous : new byte[0]);
-    verifyPrecondition(existed, oldSha256, expectedSha256, apply);
 
     byte[] inherited = existed ? null : inherited(type, name);
     HopMetadataAuthoring.Draft draft =
@@ -87,6 +86,7 @@ final class HopMetadataMutator {
               + " complete copy that takes its place here");
     }
     boolean changed = !existed || !draft.differences().isEmpty();
+    verifyPrecondition(existed, oldSha256, expectedSha256, apply && changed);
     byte[] content = changed ? draft.content() : previous;
 
     Map<String, Object> result = new LinkedHashMap<>();
@@ -154,11 +154,11 @@ final class HopMetadataMutator {
     byte[] previous = stored(client, type, name);
     boolean existed = previous != null;
     String oldSha256 = ProjectFiles.sha256(existed ? previous : new byte[0]);
-    verifyPrecondition(existed, oldSha256, expectedSha256, apply);
 
     HopMetadataAuthoring.Draft draft =
         authoring.draft(type, name, previous, changes == null ? Map.of() : changes);
     boolean changed = !existed || !draft.differences().isEmpty();
+    verifyPrecondition(existed, oldSha256, expectedSha256, apply && changed);
     String newSha256 = ProjectFiles.sha256(draft.content());
     List<String> warnings = new ArrayList<>(draft.warnings());
     if (!draft.unresolvedVariables().isEmpty()) {
