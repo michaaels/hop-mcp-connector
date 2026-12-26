@@ -683,7 +683,7 @@ final class HopMcpServer implements AutoCloseable {
         a -> service.executionStatus(s(a, "operation_id")));
     add(
         "hop_execution_history",
-        "Read bounded execution history from a configured native Apache Hop Execution Information Location. Requires --allow-execution because the location may be external.",
+        "Read bounded execution history from a configured native Apache Hop Execution Information Location: top-level runs, newest first. A run launched from another Hop, for example with a remote run configuration, has the parent_id of a launcher that this location did not record. Requires --allow-execution because the location may be external.",
         schema(
             Map.of(
                 "location",
