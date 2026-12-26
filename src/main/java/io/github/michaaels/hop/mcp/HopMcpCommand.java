@@ -50,7 +50,8 @@ public class HopMcpCommand implements Runnable, IHopCommand, IHasHopMetadataProv
 
   @CommandLine.Option(
       names = {"--allow-deep-check"},
-      description = "Enable Hop native deep checks. They may access configured external systems.")
+      description =
+          "Enable native connection tests and schema comparison, which contact configured external systems. With --allow-execution, also Hop's native deep check, which can run code in the definition.")
   private boolean allowDeepCheck;
 
   @CommandLine.Option(
@@ -199,7 +200,12 @@ public class HopMcpCommand implements Runnable, IHopCommand, IHasHopMetadataProv
             + " started (stdio) root="
             + files.root());
     if (allowDeepCheck) {
-      log.logBasic("Native deep check enabled; checks can contact configured external systems.");
+      log.logBasic(
+          "Native connection and schema checks enabled; they can contact configured external systems.");
+      log.logBasic(
+          allowExecution
+              ? "Native deep check enabled; it can run code in the definition."
+              : "Native deep check needs --allow-execution too, because it can run code in the definition.");
     }
     if (allowExecution) {
       log.logBasic("Bounded local pipeline/workflow execution enabled.");

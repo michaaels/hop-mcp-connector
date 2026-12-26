@@ -124,7 +124,7 @@ Local MCP starts with inspection enabled. Allow only what you need:
 | --- | --- |
 | `--allow-mutation` | Create and edit pipelines and workflows. |
 | `--allow-execution` | Run flows and inspect their execution. |
-| `--allow-deep-check` | Native checks that may contact external systems. |
+| `--allow-deep-check` | Test connections and compare table schemas, which contact external systems. With `--allow-execution`, also Hop's native deep check, which can run code in the definition. |
 
 Changes use Hop's native objects, with preview, file-version checks,
 reload, and rollback. Live Sync protects tabs with unsaved changes.

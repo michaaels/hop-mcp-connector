@@ -42,6 +42,8 @@ diagnostics changes, their response fields and verification scope.
 
 For local `hop mcp`, inspection and structural validation are available by default. Deep checks, execution, authoring/mutation, and Hop Web tools are omitted from `tools/list` unless their respective flags are enabled. The service layer also checks authorization before deep checks, execution, writes, and web requests. In Hop Web, a short-lived link from the enabled editor authorizes the paired agent to inspect and edit its project. Execution, deep checks and the Web proxy remain disabled. See the [remote connection guide](remote-hop-web.md).
 
+`hop_deep_check` needs `--allow-execution` as well as `--allow-deep-check`. Hop's native check evaluates JavaScript start scripts, and resolving fields calls User Defined Java Class methods, also in nested pipelines, so it can run whatever code a definition holds. Use `hop_validate` for a structural check that runs nothing.
+
 In `hop_config`, `read_only` is true only when all four opt-in groups are disabled. Enabling deep checks, execution, or read-only Hop Web access also makes it false; use `definition_write_enabled` and the individual `allow_*` fields to identify which capability is authorized.
 
 Run-configuration reads redact secrets propagated through `${...}` and `%%...%%` aliases. Dependency inspection follows only referenced names, up to 100 distinct names and 4096 characters per inspected value. Opaque native resolver/hex expressions and values whose dependencies cannot be checked within those limits are withheld conservatively. Metadata reads also redact values in named-variable rows when their names identify secrets. Nested metadata output uses finite shared schema definitions with the existing depth and collection limits.
@@ -50,6 +52,7 @@ Run-configuration reads redact secrets propagated through `${...}` and `%%...%%`
 hop mcp --root <project>
 hop mcp --root <project> --allow-deep-check
 hop mcp --root <project> --allow-execution
+hop mcp --root <project> --allow-deep-check --allow-execution
 hop mcp --root <project> --allow-mutation
 hop mcp --root <project> --allow-web-api --web-url http://127.0.0.1:8080/hop
 ```
@@ -136,7 +139,8 @@ Add only the authorization flags required for the intended workflow.
 | Core | `hop_config`, `hop_capabilities`, `hop_live_ui_status` | enabled |
 | Inspect | `hop_plugins`, `hop_metadata_types`, `hop_metadata_list`, `hop_metadata_get`, `hop_metadata_dependencies`, `hop_resolve_configuration`, `hop_definition_diff`, `hop_impact_analysis`, `hop_environment_diff`, `hop_runtime_metrics`, `hop_catalog`, `hop_list_definitions`, `hop_inspect`, `hop_context`, `hop_component`, `hop_component_lineage`, `hop_read_text`, `hop_search`, `hop_find_table`, `hop_dependencies` | enabled |
 | Validate | `hop_validate` | enabled |
-| Deep check | `hop_deep_check`, `hop_test_connection`, `hop_schema_compare` | `--allow-deep-check` |
+| Deep check | `hop_test_connection`, `hop_schema_compare` | `--allow-deep-check` |
+| Deep check that can run code | `hop_deep_check` | `--allow-deep-check` and `--allow-execution` |
 | Author | `hop_component_types`, `hop_component_schema`, `hop_prepare_correction_plan`, `hop_apply_correction_plan`, `hop_correction_plan_status`, `hop_mutate_definition`, `hop_rollback_mutation` | `--allow-mutation` |
 | Execute | `hop_test_definition`, `hop_execute`, `hop_start_execution`, `hop_execution_status`, `hop_execution_history`, `hop_execution_detail`, `hop_execution_children`, `hop_execution_metrics`, `hop_diagnose_execution`, `hop_data_profile`, `hop_stop_execution`, `hop_logs` | `--allow-execution`; the optional deep-check phase also requires `--allow-deep-check` |
 | Web | `hop_web_request` | `--allow-web-api` |

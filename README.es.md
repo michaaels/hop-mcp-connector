@@ -124,7 +124,7 @@ El MCP local comienza en modo de consulta. Habilita solo lo que necesites:
 | --- | --- |
 | `--allow-mutation` | Crear y editar pipelines y workflows. |
 | `--allow-execution` | Ejecutar flujos y consultar su ejecución. |
-| `--allow-deep-check` | Comprobaciones nativas que pueden contactar sistemas externos. |
+| `--allow-deep-check` | Probar conexiones y comparar esquemas de tablas, que contactan sistemas externos. Con `--allow-execution`, también la comprobación nativa profunda de Hop, que puede ejecutar código de la definición. |
 
 Los cambios usan los objetos nativos de Hop, con vista previa, comprobación
 de versión del archivo, recarga y rollback. Live Sync protege las pestañas

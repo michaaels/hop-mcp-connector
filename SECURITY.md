@@ -24,7 +24,7 @@ The Hop Web MCP endpoint uses the existing RAP servlet. A session owner issues a
 
 Optional Hop Web access is read-only: only GET and HEAD are accepted. Requests stay under an administrator-configured base URL, redirects are disabled, caller-provided authorization headers are rejected, response reads are limited to 4 MiB, returned bodies to 64 KiB, and sensitive response data is redacted before truncation.
 
-The native deep checker is disabled by default because some plugins may resolve fields or contact configured external systems during checking.
+The native deep checker, `hop_deep_check`, requires both `--allow-deep-check` and `--allow-execution`. Hop's native check runs code stored in a definition: it evaluates JavaScript start scripts, and resolving fields calls methods of User Defined Java Class transforms, including those in nested pipelines. It may also contact configured external systems. Versions up to 2.6.0 offered it with `--allow-deep-check` alone; with those versions, enable that option only for projects and clients you would also let run flows. `hop_test_connection` and `hop_schema_compare` need only `--allow-deep-check`.
 
 The MCP SDK and server declare protocol revision `2025-11-25` over STDIO. This server advertises tools only; it does not implement prompts, resources, completion, sampling, elicitation, or SSE. The official Conformance Suite is wired into CI with an explicit expected-failure baseline; no complete conformance pass is claimed. The current build targets Hop 2.20.0 directly.
 
