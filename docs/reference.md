@@ -67,7 +67,7 @@ See the [Hop 2.20-only target and verification](hop220-only-2026-11-12.md) for t
 
 - Java 21.
 - Apache Hop 2.20.x is the only supported runtime. Maven builds against 2.20.0 directly; no snapshot compatibility profile is needed.
-- MCP Java SDK 2.2.0; protocol baseline 2025-11-25 over STDIO and the optional Hop Web HTTP transport.
+- MCP Java SDK 2.2.1; protocol baseline 2025-11-25 over STDIO and the optional Hop Web HTTP transport.
 
 Released-version rows record their original targets; the current development target is exclusively Hop 2.20.x.
 
@@ -83,7 +83,7 @@ Released-version rows record their original targets; the current development tar
 | 2.2.5 | 2.19.0 compile baseline; 2.20.0-SNAPSHOT profile | 21 | 2.0.1 | 2025-11-25 |
 | 2.2.6 | 2.19.0 compile baseline; 2.20.0-SNAPSHOT profile | 21 | 2.0.1 | 2025-11-25 |
 | 2.6.0 | 2.20.x only; compile baseline 2.20.0 | 21 | 2.2.0 | 2025-11-25 |
-| 2.6.1 | 2.20.x only; compile baseline 2.20.0 | 21 | 2.2.0 | 2025-11-25 |
+| 2.6.1 | 2.20.x only; compile baseline 2.20.0 | 21 | 2.2.1 | 2025-11-25 |
 
 The connector uses the SDK interfaces for protocol revision `2025-11-25`. The SDK provides a separate API for revision `2026-07-28`. Current development targets Apache Hop 2.20.0 with Java 21. CI is configured to verify the Hop 2.20.0 archive checksum, install the Marketplace ZIP into a clean distribution, and exercise native STDIO acceptance. Installation through the published Hop Marketplace catalog requires post-release verification.
 

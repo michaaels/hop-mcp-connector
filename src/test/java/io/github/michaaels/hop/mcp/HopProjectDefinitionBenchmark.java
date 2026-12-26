@@ -368,20 +368,24 @@ public final class HopProjectDefinitionBenchmark {
     return changed;
   }
 
+  /**
+   * Uses only transforms whose plugins are on the test classpath of the baseline as well. Hop waits
+   * 50 ms for each plugin it cannot find, and releases 2.2.3 to 2.6.0 do so for every such
+   * transform they index: one missing type adds about 20 minutes to a run.
+   */
   private static String pipeline(String sql, String note) {
     return "<pipeline><transform><name>Table Input</name><type>TableInput</type><sql>"
         + sql
-        + "</sql></transform><transform><name>Filter Rows</name><type>FilterRows</type></transform>"
-        + "<hop><from>Table Input</from><to>Filter Rows</to></hop>"
+        + "</sql></transform><transform><name>Dummy</name><type>Dummy</type></transform>"
+        + "<hop><from>Table Input</from><to>Dummy</to></hop>"
         + (note.isBlank() ? "" : "<note>" + note + "</note>")
         + "</pipeline>";
   }
 
   private static String workflow(String reference) {
-    return "<workflow><action><name>Run pipeline</name><type>Pipeline</type></action>"
-        + "<note>"
+    return "<workflow><action><name>Run pipeline</name><type>Pipeline</type><filename>"
         + reference
-        + "</note></workflow>";
+        + "</filename></action></workflow>";
   }
 
   private static String json(String mode, List<Row> rows) {
