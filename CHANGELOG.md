@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.7.2 - 2026-12-27
+
+Found by running flows from one machine on a Hop server of another one, small and slow.
+
+- Stop the runs on a Hop server also when the process ends by a signal, as when its terminal window is closed. They went on there.
+- Follow a run on a Hop server through a network cut of any length, and repeat a stop until the server gets it. After a minute without an answer the connector gave up: the run went on, and neither `hop_stop_execution` nor the end of the session stopped it. A stop during a cut was also reported as `stopped` though the server never got it. `hop_execution_status` now returns `server_silent_seconds` while the server does not answer, and `hop_execute` returns after a minute with an `operation_id` that goes on with the run.
+- Return each error with its reason in `hop_diagnose_execution`. It only had the first line, which often just says "Unexpected error". The diagnosis also finds the definition of a run on a Hop server, counts the errors of its log, recommends what helps next, and no longer takes longer with each audit that the server keeps.
+- Say why a run could not start on a Hop server, such as a database that does not answer or a missing JDBC driver, and what to change. The message was cut before it got to that.
+- Return the path in the project for a run on a Hop server, instead of the name that Hop gives to the definition in the package that it sends. Return what each action of a workflow returned in `hop_execution_children`, with `action_result`; actions had the status `unavailable`. Say what that status means for a run.
+- Say that a Hop server cannot read a password with characters such as `ñ`, instead of only that it is wrong.
+- Do not return an `InterruptedException` as the error of a run that was stopped on request.
+- Do not leave an error with its trace in the log of a Hop server when its audit location is created.
+- Tell in the installation steps to delete the folder of the previous version, which Hop keeps otherwise, and in the guide to start a Hop server on its address in the network instead of on all of them.
+
 ## 2.7.1 - 2026-12-27
 
 - Stop the runs on a Hop server when the session ends, as the guide says. `hop_execute` left its run going there, and a run of `hop_start_execution` could go on as well. A session that ends now waits until the server was told, at most 10 seconds. The stop of a workflow is repeated until it holds, also with `hop_stop_execution` and after a time limit.

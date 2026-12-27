@@ -1,30 +1,36 @@
-# MCP Connector for Apache Hop 2.7.1
+# MCP Connector for Apache Hop 2.7.2
 
 Apache Hop 2.20.x · Java 21 · MCP Java SDK 2.2.1 · MCP protocol 2025-11-25
 
-## Runs on a Hop Server stop when the session ends
+Update if you run flows on a Hop Server. This version fixes what we found by running flows from one computer on another, small and slow one.
 
-Update if you run flows on a Hop Server. The guide says that a run stops when the MCP session closes, but in 2.7.0 it could go on there:
+## No run is left alone on a Hop Server
 
-- A run started with `hop_execute` went on every time in our tests.
-- A run started with `hop_start_execution` went on some of the times.
+In 2.7.1 a run could go on there with nobody able to stop it:
 
-A session that ends now waits until the server was told to stop its runs, at most 10 seconds. The stop of a workflow is also more reliable with `hop_stop_execution` and after a time limit.
+- After closing the terminal window of the agent, or ending the process by a signal. Now that stops the run, like any other end of the session.
+- After a network cut of more than a minute, because the connector gave up. Now it keeps asking for the run, says for how long the server has not answered, and repeats a stop until the server gets it.
 
-**Check your Hop Server after updating.** If a session ended during a run with 2.7.0, that run may still be going. The status page of the server lists it, and you can stop it there.
+If your computer goes off suddenly, or the network is still down when the session ends, the run goes on. The status page of the server lists it, and you can stop it there.
 
-## The Marketplace finds the connector
+**Check your Hop Server after updating**, in case one of those runs is still going.
 
-A search in Hop's Marketplace found nothing, even after adding the repository of the connector. Import its definition, also if you had added it before:
+## The diagnosis says why a run failed
 
-```bash
-hop marketplace repo import https://raw.githubusercontent.com/michaaels/hop-mcp-connector/main/marketplace/hop-marketplace-repo.yaml
-```
+`hop_diagnose_execution` returned only the first line of an error, which often is "Unexpected error". It now returns the reason too, such as the field, table or file that does not exist. It also finds the definition in your project and answers in a few seconds however many audits the server keeps.
+
+A run that cannot start on the server says why, for example that its database does not answer or that a JDBC driver is missing there.
+
+The [changelog](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/CHANGELOG.md) has the other fixes.
 
 ## Install or upgrade
 
-Close Hop and the MCP process, or stop Tomcat for Hop Web. Replace the previous plugin with `hop-mcp-connector-2.7.1.zip` extracted at the Hop installation root. For Web, update the server plugin and the plugin used by the agent's `--remote-ui` profile together. Restart Hop or Tomcat, then reconnect the agent with a new link copied from the intended window.
+1. Close Hop and the MCP process, or stop Tomcat for Hop Web.
+2. Delete the folder `plugins/misc/hop-mcp-connector` of your Hop installation. Otherwise the previous version stays there too, also when you update from Hop's Marketplace.
+3. Extract `hop-mcp-connector-2.7.2.zip` at the Hop installation root.
+4. For Web, update the server plugin and the plugin used by the agent's `--remote-ui` profile together.
+5. Restart Hop or Tomcat, then reconnect the agent. For Web, use a new link copied from the intended window.
 
-[Quick start](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.1/README.md) · [Español](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.1/README.es.md) · [Security policy](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.1/SECURITY.md) · [Web connection guide](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.1/docs/remote-hop-web.md) · [Remote Hop Server guide](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.1/docs/remote-hop-server.md) · [Previous release 2.7.0](https://github.com/michaaels/hop-mcp-connector/releases/tag/v2.7.0)
+[Quick start](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/README.md) · [Español](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/README.es.md) · [Security policy](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/SECURITY.md) · [Web connection guide](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/docs/remote-hop-web.md) · [Remote Hop Server guide](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/docs/remote-hop-server.md) · [Previous release 2.7.1](https://github.com/michaaels/hop-mcp-connector/releases/tag/v2.7.1)
 
 The release includes the plugin ZIP, CycloneDX SBOMs in JSON and XML, SHA-256 checksums, and GitHub attestations for the ZIP and its SBOM.
