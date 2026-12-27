@@ -23,7 +23,7 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | 3. Fedora: dejar Hop con el conector 2.7.1, crear el proyecto y el entorno, y guardar la contraseña | local | hecho |
 | 4. Prueba automática, tres veces seguidas | local | hecho |
 | 5. Lo mismo desde una conversación con Claude, usando el MCP | local | hecho |
-| 6. Salir de Claude con `/exit` y un flujo en marcha, y comprobar que se detiene | local | pendiente |
+| 6. Salir de Claude con `/exit` y un flujo en marcha, y comprobar que se detiene | local | hecho |
 | 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | pendiente |
 | 8. Revisar los resultados y corregir lo que haga falta | nube | pendiente |
 
@@ -58,6 +58,12 @@ Paso 5, solo con las herramientas del MCP:
 - **Hubo que adivinar:** que el valor fijo de un campo de `RowGenerator` se llama `nullif`; y que «hoy» se pide calculando milisegundos a mano, con el reloj del servidor. Las claves van en minúsculas en `RowGenerator` y en mayúsculas en `SortRows`; hay que copiarlas del esquema.
 - **Respuestas largas.** Cada ejecución del historial trae unos 20 campos, varios vacíos.
 
+Paso 6:
+
+- **Funcionó.** Se lanzó `prueba-sinfin.hpl` con `hop_start_execution` y un límite de 900 s, y se salió con `/exit`. El usuario vio en la página del servidor esa misma ejecución como `Finished`, y ninguna otra en marcha. El registro del servidor confirma que paró a los 82 s, mucho antes del límite.
+- La página se abrió por primera vez unos 32 s antes de que el flujo parase. No quedó registrada la hora exacta de `/exit`, así que no se sabe cuánto tardó en pararse desde la salida.
+- Hop Server muestra el pipeline detenido como `Finished`, y los workflows detenidos como `Stopped`.
+
 ## Encontrado al preparar la prueba
 
 1. **Al actualizar, el Marketplace de Hop deja también la versión anterior del conector.** Hay que borrar antes su carpeta, `plugins/misc/hop-mcp-connector`. Pasa igual al descomprimir el ZIP encima. En las pruebas Hop cargó la nueva, pero si después se desinstala vuelve la antigua. Falta decirlo en la guía de instalación.
@@ -78,3 +84,4 @@ Paso 5, solo con las herramientas del MCP:
 - 2026-12-26 · equipo local · Paso 3 hecho. Hop 2.20.0 instalado aparte en la Fedora, con un solo conector, el 2.7.1, desde el Marketplace. El Java del sistema es el 25, así que se usa un Java 21 con `HOP_JAVA_HOME`. Al crear el entorno, Hop muestra un `ERROR` porque el archivo de variables no existe todavía, pero lo crea vacío y sigue bien.
 - 2026-12-26 · equipo local · Paso 4 hecho: tres vueltas seguidas, 14 de 14 en cada una. MCP registrado solo para el usuario, para el paso 5.
 - 2026-12-26 · equipo local · Paso 5 hecho desde una conversación con Claude Code en la terminal. Para que aparecieran las herramientas hubo que cerrar y volver a abrir la conversación.
+- 2026-12-26 · equipo local · Paso 6 hecho: al salir con `/exit`, el flujo sin fin se detuvo en la HP Mini. Memoria del servidor, 363 MB, sin swap.
