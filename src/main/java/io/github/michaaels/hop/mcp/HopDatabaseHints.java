@@ -11,6 +11,10 @@ final class HopDatabaseHints {
   private static final List<Hint> HINTS =
       List.of(
           hint(
+              "database connection .{1,200} not found",
+              "The project has no connection with that name: create it, or correct its name in the"
+                  + " component."),
+          hint(
               "driver.{0,80}(not found|could not be found)|classnotfoundexception|no suitable driver",
               "The JDBC driver is missing: add its jar to lib/jdbc of Hop and restart."),
           hint(

@@ -12,6 +12,7 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.http.HttpConnectTimeoutException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import javax.net.ssl.SSLHandshakeException;
 import org.junit.jupiter.api.Test;
@@ -39,6 +40,26 @@ class HopServerFailureTest {
           assertFalse(found.hint().isBlank());
           assertFalse((found.message() + found.hint()).contains("pw@"));
         });
+  }
+
+  @Test
+  void tellsSilenceFromAnAnswer() {
+    for (Exception silent :
+        List.of(
+            new ConnectException("refused"),
+            new RuntimeException(new SocketTimeoutException("late")),
+            HopServerFailure.disconnected().exception(),
+            HopServerFailure.of(new NoRouteToHostException("x")).exception())) {
+      assertTrue(HopServerFailure.isSilence(silent), silent::toString);
+    }
+    for (Exception answered :
+        List.of(
+            new IOException("HTTP Status 500 - x"),
+            HopServerFailure.ofStatus(401).exception(),
+            HopServerFailure.ofStatus(404).exception(),
+            new IllegalStateException("The answer is not XML"))) {
+      assertFalse(HopServerFailure.isSilence(answered), answered::toString);
+    }
   }
 
   @Test

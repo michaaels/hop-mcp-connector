@@ -2,6 +2,7 @@ package io.github.michaaels.hop.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,6 +26,7 @@ import org.apache.hop.core.row.value.ValueMetaDate;
 import org.apache.hop.core.row.value.ValueMetaInteger;
 import org.apache.hop.core.row.value.ValueMetaNumber;
 import org.apache.hop.core.row.value.ValueMetaString;
+import org.apache.hop.core.variables.Variables;
 import org.apache.hop.execution.Execution;
 import org.apache.hop.execution.ExecutionData;
 import org.apache.hop.execution.ExecutionDataSetMeta;
@@ -232,7 +234,10 @@ class HopExecutionRepositoryTest {
     assertEquals(text.toString().lines().count(), read.toString().lines().count());
     assertTrue(read.toString().contains("line 499 ñ"));
 
-    assertEquals(1, repository.logErrors("audit", "root", 10).size());
+    assertEquals(
+        1,
+        ((List<?>) repository.diagnosticSnapshot("audit", "root", 1, 10).get("log_errors")).size());
+    assertNull(repository.diagnosticSnapshot("audit", "root", 1, 0).get("log_errors"));
     assertEquals(true, repository.detail("audit", "root").get("logging_available"));
     Map<String, Object> quiet = repository.log("audit", "quiet", null, 256);
     assertEquals(false, quiet.get("available"));
@@ -419,6 +424,162 @@ class HopExecutionRepositoryTest {
     assertEquals(
         List.of("remote"),
         executionIds(repository.history("server", "flows/orders.hpl", null, null, null, 0, 10)));
+  }
+
+  @Test
+  void findsTheDefinitionThatAServerRanUnderAnotherName() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-exported").toRealPath();
+    for (String file : List.of("sales/daily-load v2.hpl", "a/same.hpl", "b/same.hpl", "main.hwf")) {
+      Files.createDirectories(root.resolve(file).getParent());
+      Files.writeString(root.resolve(file), "<x/>");
+    }
+    Map<String, Execution> executions = new LinkedHashMap<>();
+    for (String name : List.of("daily_load v2.hpl", "same.hpl", "deleted.hpl", "main.hwf")) {
+      Execution run = execution(name, "zip:file:///tmp/export_1.zip!" + name, "client", 1L);
+      run.setProjectId("sales");
+      run.setName("a name");
+      executions.put(name, run);
+    }
+    Execution another = execution("another", "zip:file:///tmp/export_2.zip!main.hwf", "client", 1L);
+    another.setProjectId("another project");
+    executions.put("another", another);
+    Variables variables = new Variables();
+    variables.setVariable("HOP_PROJECT_ID", "sales");
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root),
+            variables,
+            null,
+            (name, action) -> action.apply(fakeLocation(executions, Map.of())));
+
+    Map<String, Object> history = repository.history("server", null, null, null, null, 0, 10);
+    assertEquals(
+        List.of(
+            "sales/daily-load v2.hpl",
+            "<exported-package>!same.hpl",
+            "<exported-package>!deleted.hpl",
+            "main.hwf",
+            "<exported-package>!main.hwf"),
+        ((List<?>) history.get("executions"))
+            .stream().map(row -> ((Map<?, ?>) row).get("path")).toList());
+    for (String filter : List.of("sales/daily-load", "daily_load", "<exported-package>!daily")) {
+      assertEquals(
+          List.of("daily_load v2.hpl"),
+          executionIds(repository.history("server", filter, null, null, null, 0, 10)),
+          filter);
+    }
+  }
+
+  @Test
+  void tellsWhatAnActionReturnedAndWhyThereIsNoState() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-actions").toRealPath();
+    Map<String, Execution> executions = new LinkedHashMap<>();
+    executions.put("flow", execution("flow", root.resolve("a.hwf").toString(), null, 1_000L));
+    Map<String, ExecutionData> data = new HashMap<>();
+    for (String action : List.of("failed", "false", "stopped", "running", "unknown")) {
+      Execution item = execution(action, null, "flow", 2_000L);
+      item.setExecutionType(ExecutionType.Action);
+      executions.put(action, item);
+      if (!action.equals("unknown")) data.put(action, actionData(action));
+    }
+    IExecutionInfoLocation location =
+        fakeLocation(executions, Map.of("flow", state("flow", null, false, true, 3_000L)), data);
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root), null, null, (name, action) -> action.apply(location));
+
+    Map<String, Object> tree = repository.children("audit", "flow", 1, 10);
+    assertSchemaConforms("hop_execution_children", tree);
+    Map<Object, Map<?, ?>> rows = new HashMap<>();
+    ((List<?>) tree.get("children"))
+        .forEach(row -> rows.put(((Map<?, ?>) row).get("execution_id"), (Map<?, ?>) row));
+    assertEquals("failed", rows.get("failed").get("status"));
+    assertEquals(true, rows.get("failed").get("failed"));
+    assertEquals(500L, rows.get("failed").get("duration_ms"));
+    assertEquals("finished", rows.get("false").get("status"));
+    assertEquals(false, rows.get("false").get("action_result"));
+    assertEquals("stopped", rows.get("stopped").get("status"));
+    assertEquals("running", rows.get("running").get("status"));
+    assertEquals(true, rows.get("running").get("active"));
+    assertEquals("unavailable", rows.get("unknown").get("status"));
+    assertFalse(rows.get("unknown").containsKey("action_result"));
+
+    executions.put("lost", execution("lost", root.resolve("a.hpl").toString(), null, 1L));
+    Map<String, Object> lost = repository.detail("audit", "lost");
+    assertSchemaConforms("hop_execution_detail", lost);
+    assertEquals("unavailable", ((Map<?, ?>) lost.get("execution")).get("status"));
+    String why = (String) ((Map<?, ?>) lost.get("state")).get("status_description");
+    assertTrue(why.contains("stopped before it started"), why);
+  }
+
+  private static ExecutionData actionData(String action) {
+    ExecutionData data = new ExecutionData();
+    data.setOwnerId(action);
+    data.setFinished(!action.equals("running"));
+    data.setCollectionDate(new Date(2_500L));
+    RowMeta meta = new RowMeta();
+    meta.addValueMeta(new ValueMetaString("key"));
+    meta.addValueMeta(new ValueMetaString("value"));
+    data.setDataSets(
+        Map.of(
+            "result",
+            new RowBuffer(
+                meta,
+                List.of(
+                    new Object[] {"result?", "false"},
+                    new Object[] {"errors", action.equals("failed") ? "1" : "0"},
+                    new Object[] {"stopped?", String.valueOf(action.equals("stopped"))}))));
+    return data;
+  }
+
+  @Test
+  void endsTheSearchForChildrenAtTheRecordsThatAreOlder() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-older").toRealPath();
+    long now = Duration.ofDays(2).toMillis();
+    long before = now - Duration.ofHours(1).toMillis();
+    Map<String, Execution> executions = new LinkedHashMap<>();
+    Map<String, ExecutionState> states = new HashMap<>();
+    executions.put("later", execution("later", null, null, now + 60_000));
+    for (int i = 0; i < 5; i++) executions.put("t" + i, execution("t" + i, null, "run", now));
+    // It started long ago and goes on, so Hop lists it here with what it runs.
+    executions.put("long", execution("long", null, null, before));
+    states.put("long", state("long", null, false, true, now));
+    executions.put("run", execution("run", root.resolve("a.hpl").toString(), null, now));
+    for (int i = 0; i < 500; i++) {
+      executions.put("old" + i, execution("old" + i, null, null, before - i));
+      states.put("old" + i, state("old" + i, null, false, false, before - i));
+    }
+    AtomicInteger reads = new AtomicInteger();
+    IExecutionInfoLocation location = countingReads(fakeLocation(executions, states), reads);
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root), null, null, (name, action) -> action.apply(location));
+
+    Map<String, Object> tree = repository.children("audit", "run", 5, 50);
+    assertEquals(5, tree.get("returned"));
+    assertEquals(false, tree.get("scan_truncated"));
+    assertEquals(false, tree.get("truncated"));
+    assertTrue(reads.get() < 40, "reads: " + reads.get() + " of " + executions.size());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void aDiagnosisLooksAtEarlierRunsOfTheSameDefinition() throws Exception {
+    Path root = Files.createTempDirectory("hop-mcp-earlier").toRealPath();
+    Map<String, Execution> executions = new LinkedHashMap<>();
+    executions.put("later", execution("later", root.resolve("load.hpl").toString(), null, 40L));
+    executions.put("run", execution("run", root.resolve("load.hpl").toString(), null, 30L));
+    executions.put("other", execution("other", root.resolve("unload.hpl").toString(), null, 20L));
+    executions.put("first", execution("first", root.resolve("load.hpl").toString(), null, 10L));
+    HopExecutionRepository repository =
+        new HopExecutionRepository(
+            new ProjectFiles(root),
+            null,
+            null,
+            (name, action) -> action.apply(fakeLocation(executions, Map.of())));
+    Map<String, Object> read = repository.diagnosticSnapshot("audit", "run", 5, 5);
+    assertEquals(List.of("first"), executionIds((Map<String, Object>) read.get("history")));
+    assertEquals(List.of(), read.get("log_errors"));
   }
 
   @Test
@@ -750,6 +911,8 @@ class HopExecutionRepositoryTest {
               if (name.equals("getExecution")) return executions.get(String.valueOf(args[0]));
               if (name.equals("getExecutionState")) return states.get(String.valueOf(args[0]));
               if (name.equals("getExecutionData")) {
+                ExecutionData action = data.get(String.valueOf(args[1]));
+                if (action != null) return action;
                 ExecutionData stored = data.get(String.valueOf(args[0]));
                 return stored != null && Objects.equals(stored.getOwnerId(), args[1])
                     ? stored

@@ -1,6 +1,7 @@
 package io.github.michaaels.hop.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Proxy;
@@ -109,7 +110,9 @@ class HopDiagnosisServiceTest {
     assertTrue(String.valueOf(result.get("facts")).contains("execution.failed"));
     assertTrue(String.valueOf(result.get("possible_causes")).contains("verified=false"));
     assertTrue(String.valueOf(result.get("possible_causes")).contains("logged_error"));
-    assertTrue(String.valueOf(result.get("recommendations")).contains("hop_environment_diff"));
+    // The log says why, so the environment of an earlier run is not what to look at next.
+    assertTrue(String.valueOf(result.get("recommendations")).contains("hop_execution_log"));
+    assertFalse(String.valueOf(result.get("recommendations")).contains("hop_environment_diff"));
     assertTrue(String.valueOf(result.get("evidence")).contains(SensitiveData.REDACTED));
     assertTrue((Boolean) result.get("redaction_applied"));
     assertEquals(1, locationSessions.get());

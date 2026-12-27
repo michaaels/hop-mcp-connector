@@ -17,6 +17,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
+import org.apache.hop.core.Const;
 import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.row.IRowMeta;
 import org.apache.hop.core.row.RowBuffer;
@@ -70,9 +72,15 @@ final class HopExecutionRepository {
   // A run is among the newest records when it ends; each record of a remote location is a request.
   private static final int MAX_RUN_LOOKUP = 50;
   private static final long AUDIT_POLL_MS = 200L;
-  private static final String EXPORTED_PACKAGE = "<exported-package>!";
   private static final Duration LISTENER_TIMEOUT = Duration.ofSeconds(5);
   private static final Duration SERVER_READ_TIMEOUT = Duration.ofMinutes(2);
+  // A remote location answers one record at a time, so an answer with what was read in this time
+  // is better than none after the limit above.
+  private static final Duration SCAN_TIME = Duration.ofSeconds(60);
+  private static final Duration PREVIOUS_RUNS_TIME = Duration.ofSeconds(3);
+  // Hop lists the newest records first, but records can come from machines whose clocks differ.
+  private static final long CLOCK_MARGIN_MS = Duration.ofMinutes(5).toMillis();
+  private static final int OLDER_RECORDS_THAT_END_A_SCAN = 10;
 
   @FunctionalInterface
   interface LocationAccess {
@@ -87,6 +95,9 @@ final class HopExecutionRepository {
   private record Child(Execution execution, int depth) {}
 
   private record ExecutionLink(Execution execution, String relationship) {}
+
+  /** What an action returned. Hop keeps it with the data of its workflow, not as a state. */
+  private record ActionResult(boolean result, long errors, boolean stopped) {}
 
   private static final class ProfileBudget {
     private int distinctValues;
@@ -212,6 +223,7 @@ final class HopExecutionRepository {
   }
 
   private final ProjectFiles files;
+  private final IVariables variables;
   private final LocationAccess locationAccess;
 
   HopExecutionRepository(
@@ -230,6 +242,7 @@ final class HopExecutionRepository {
       IHopMetadataProvider metadataProvider,
       LocationAccess locationAccess) {
     this.files = Objects.requireNonNull(files, "files");
+    this.variables = variables;
     this.locationAccess = Objects.requireNonNull(locationAccess, "locationAccess");
   }
 
@@ -248,19 +261,31 @@ final class HopExecutionRepository {
     validateEpochRange(fromEpochMs, toEpochMs);
     validatePage(offset, limit);
 
+    HopExportedPaths paths = exportedPaths();
     return (Map<String, Object>)
         locationAccess.with(
             locationName,
-            location ->
-                historyAtLocation(
-                    location,
-                    locationName,
-                    path,
-                    normalizedStatus,
-                    fromEpochMs,
-                    toEpochMs,
-                    offset,
-                    limit));
+            location -> {
+              Map<String, Object> history =
+                  historyAtLocation(
+                      location,
+                      execution -> matchesExecution(execution, path, fromEpochMs, toEpochMs, paths),
+                      normalizedStatus,
+                      offset,
+                      limit,
+                      SCAN_TIME,
+                      paths);
+              Map<String, Object> result = new LinkedHashMap<>();
+              result.put("location", locationName);
+              result.put("path", path == null ? "" : path);
+              result.put("status", normalizedStatus);
+              result.put("from_epoch_ms", fromEpochMs == null ? 0L : fromEpochMs);
+              result.put("to_epoch_ms", toEpochMs == null ? 0L : toEpochMs);
+              result.put("offset", offset);
+              result.put("limit", limit);
+              result.putAll(history);
+              return result;
+            });
   }
 
   Map<String, Object> detail(String locationName, String executionId) throws Exception {
@@ -268,7 +293,12 @@ final class HopExecutionRepository {
     validateExecutionId(executionId);
     return (Map<String, Object>)
         locationAccess.with(
-            locationName, location -> detailAtLocation(location, locationName, executionId));
+            locationName,
+            location -> {
+              Execution execution = execution(location, executionId);
+              ExecutionState state = location.getExecutionState(executionId, false);
+              return detail(locationName, execution, state, exportedPaths());
+            });
   }
 
   /** The log stored with an execution: from an offset, or its end when there is none. */
@@ -294,28 +324,29 @@ final class HopExecutionRepository {
     return result;
   }
 
-  /** The error lines of the log stored with an execution, up to a number of them. */
-  List<String> logErrors(String locationName, String executionId, int max) throws Exception {
-    return storedLog(locationName, executionId)
-        .lines()
-        .filter(HopRemoteRun::isError)
-        .limit(max)
-        .map(line -> safeText(line, 1024))
-        .toList();
-  }
-
   private String storedLog(String locationName, String executionId) throws Exception {
     return (String)
         locationAccess.with(
             locationName,
             location -> {
-              if (location.getExecution(executionId) == null) {
-                throw McpException.validation(
-                    "EXECUTION_NOT_FOUND", "The native execution was not found.");
-              }
-              String log = location.getExecutionStateLoggingText(executionId, MAX_LOG_CHARS + 1);
-              return log == null ? "" : log;
+              execution(location, executionId);
+              return storedLog(location, executionId);
             });
+  }
+
+  private static String storedLog(IExecutionInfoLocation location, String executionId)
+      throws HopException {
+    String log = location.getExecutionStateLoggingText(executionId, MAX_LOG_CHARS + 1);
+    return log == null ? "" : log;
+  }
+
+  private static Execution execution(IExecutionInfoLocation location, String executionId)
+      throws Exception {
+    Execution execution = location.getExecution(executionId);
+    if (execution == null) {
+      throw McpException.validation("EXECUTION_NOT_FOUND", "The native execution was not found.");
+    }
+    return execution;
   }
 
   /** Where the last lines that fit in a chunk start, as an offset in UTF-8 bytes. */
@@ -384,15 +415,12 @@ final class HopExecutionRepository {
       throw new IllegalArgumentException("max_nodes must be between 1 and " + MAX_CHILDREN_NODES);
     }
 
+    HopExportedPaths paths = exportedPaths();
     return (Map<String, Object>)
         locationAccess.with(
             locationName,
             location -> {
-              Execution root = location.getExecution(executionId);
-              if (root == null) {
-                throw McpException.validation(
-                    "EXECUTION_NOT_FOUND", "The native execution was not found.");
-              }
+              Execution root = execution(location, executionId);
               // findExecutions/listExecutions may scan or load an entire native location per
               // node. Build one bounded index instead; state is read only for returned children.
               List<String> ids = location.getExecutionIds(true, MAX_HISTORY_SCAN + 1);
@@ -401,11 +429,23 @@ final class HopExecutionRepository {
               Set<String> scannedIds = new LinkedHashSet<>();
               scannedIds.add(executionId);
               indexExecution(links, root);
+              long deadline = System.nanoTime() + SCAN_TIME.toNanos();
+              int older = 0;
               for (int i = 0; i < Math.min(ids.size(), MAX_HISTORY_SCAN); i++) {
                 String id = ids.get(i);
                 if (id == null || !scannedIds.add(id)) continue;
+                if (System.nanoTime() >= deadline) {
+                  scanTruncated = true;
+                  break;
+                }
                 Execution candidate = location.getExecution(id);
-                if (candidate != null) indexExecution(links, candidate);
+                if (candidate == null) continue;
+                indexExecution(links, candidate);
+                older = endedBefore(location, candidate, root) ? older + 1 : 0;
+                if (older == OLDER_RECORDS_THAT_END_A_SCAN) {
+                  scanTruncated = false;
+                  break;
+                }
               }
               Deque<Child> queue = new ArrayDeque<>();
               List<Map<String, Object>> rows = new ArrayList<>();
@@ -432,8 +472,7 @@ final class HopExecutionRepository {
                     break;
                   }
                   visited.add(child.getId());
-                  ExecutionState state = location.getExecutionState(child.getId(), false);
-                  Map<String, Object> row = summary(child, state);
+                  Map<String, Object> row = summary(location, child, paths);
                   row.put("depth", current.depth() + 1);
                   row.put("via_execution_id", safeText(current.execution().getId(), 256));
                   row.put("relationship", link.relationship());
@@ -458,6 +497,22 @@ final class HopExecutionRepository {
             });
   }
 
+  /** Whether a record is older than a run, so that Hop lists nothing of the run after it. */
+  private static boolean endedBefore(
+      IExecutionInfoLocation location, Execution candidate, Execution run) throws HopException {
+    long limit = started(run) - CLOCK_MARGIN_MS;
+    long start = started(candidate);
+    if (start == 0 || start >= limit) return false;
+    // Hop lists what still changes among the newest, whenever it started.
+    ExecutionState state = location.getExecutionState(candidate.getId(), false);
+    return state == null || epoch(state.getUpdateTime()) < limit;
+  }
+
+  private static long started(Execution execution) {
+    long start = epoch(execution.getExecutionStartDate());
+    return start > 0 ? start : epoch(execution.getRegistrationDate());
+  }
+
   private static void indexExecution(
       Map<String, Map<String, ExecutionLink>> links, Execution execution) throws McpException {
     if (execution.getId() == null) return;
@@ -480,10 +535,20 @@ final class HopExecutionRepository {
     validateExecutionId(executionId);
     return (Map<String, Object>)
         locationAccess.with(
-            locationName, location -> metricsAtLocation(location, locationName, executionId));
+            locationName,
+            location -> {
+              execution(location, executionId);
+              ExecutionState state = location.getExecutionState(executionId, false);
+              return metrics(locationName, executionId, state);
+            });
   }
 
-  Map<String, Object> diagnosticSnapshot(String locationName, String executionId, int previousLimit)
+  /**
+   * What a diagnosis needs of one execution, in one visit to its location. {@code log_errors} is
+   * missing when the log cannot be read or when no errors are asked for.
+   */
+  Map<String, Object> diagnosticSnapshot(
+      String locationName, String executionId, int previousLimit, int maxLogErrors)
       throws Exception {
     validateLocation(locationName);
     validateExecutionId(executionId);
@@ -491,24 +556,47 @@ final class HopExecutionRepository {
       throw new IllegalArgumentException(
           "previous_limit must be between 1 and " + MAX_HISTORY_RESULTS);
     }
+    HopExportedPaths paths = exportedPaths();
     return (Map<String, Object>)
         locationAccess.with(
             locationName,
             location -> {
-              Map<String, Object> detail = detailAtLocation(location, locationName, executionId);
-              Map<String, Object> execution =
-                  detail.get("execution") instanceof Map<?, ?> raw ? castObjectMap(raw) : Map.of();
-              String path = String.valueOf(execution.getOrDefault("path", ""));
-              Map<String, Object> metrics = metricsAtLocation(location, locationName, executionId);
-              Map<String, Object> history =
-                  historyAtLocation(
-                      location, locationName, path, "", null, null, 0, previousLimit + 1);
+              Execution execution = execution(location, executionId);
+              ExecutionState state = location.getExecutionState(executionId, false);
               Map<String, Object> result = new LinkedHashMap<>();
-              result.put("detail", detail);
-              result.put("metrics", metrics);
-              result.put("history", history);
+              result.put("detail", detail(locationName, execution, state, paths));
+              result.put("metrics", metrics(locationName, executionId, state));
+              if (maxLogErrors > 0) {
+                try {
+                  result.put(
+                      "log_errors",
+                      HopLogErrors.of(storedLog(location, executionId), maxLogErrors));
+                } catch (HopException unreadable) {
+                  // The diagnosis says that it has no log.
+                }
+              }
+              result.put(
+                  "history",
+                  historyAtLocation(
+                      location,
+                      earlier -> isEarlierRun(earlier, execution, paths),
+                      "",
+                      0,
+                      previousLimit,
+                      PREVIOUS_RUNS_TIME,
+                      paths));
               return result;
             });
+  }
+
+  /** Whether an execution is a run of the same definition, before another one. */
+  private boolean isEarlierRun(Execution earlier, Execution run, HopExportedPaths paths) {
+    String path = safePath(run, paths);
+    return !run.getId().equals(earlier.getId())
+        && run.getExecutionType() == earlier.getExecutionType()
+        && started(earlier) <= started(run)
+        && path.equals(safePath(earlier, paths))
+        && (!path.isEmpty() || Objects.equals(run.getName(), earlier.getName()));
   }
 
   Map<String, Object> profile(
@@ -537,10 +625,7 @@ final class HopExecutionRepository {
         locationAccess.with(
             locationName,
             location -> {
-              if (location.getExecution(executionId) == null) {
-                throw McpException.validation(
-                    "EXECUTION_NOT_FOUND", "The native execution was not found.");
-              }
+              execution(location, executionId);
               ExecutionData data = storedRows(location, executionId);
               Set<String> storedFields = new LinkedHashSet<>();
               long rowsScanned = 0L;
@@ -639,17 +724,13 @@ final class HopExecutionRepository {
             });
   }
 
-  private Map<String, Object> detailAtLocation(
-      IExecutionInfoLocation location, String locationName, String executionId) throws Exception {
-    Execution execution = location.getExecution(executionId);
-    if (execution == null) {
-      throw McpException.validation("EXECUTION_NOT_FOUND", "The native execution was not found.");
-    }
-    ExecutionState state = location.getExecutionState(executionId, false);
+  private Map<String, Object> detail(
+      String locationName, Execution execution, ExecutionState state, HopExportedPaths paths)
+      throws Exception {
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("location", locationName);
-    result.put("execution", summary(execution, state));
-    result.put("state", state == null ? stateRow(executionId) : stateRow(state));
+    result.put("execution", summary(execution, state, paths));
+    result.put("state", state == null ? stateRow(execution) : stateRow(state));
     result.put(
         "children_count",
         state == null || state.getChildIds() == null
@@ -666,13 +747,8 @@ final class HopExecutionRepository {
     return result;
   }
 
-  private Map<String, Object> metricsAtLocation(
-      IExecutionInfoLocation location, String locationName, String executionId) throws Exception {
-    Execution execution = location.getExecution(executionId);
-    if (execution == null) {
-      throw McpException.validation("EXECUTION_NOT_FOUND", "The native execution was not found.");
-    }
-    ExecutionState state = location.getExecutionState(executionId, false);
+  private static Map<String, Object> metrics(
+      String locationName, String executionId, ExecutionState state) {
     List<Map<String, Object>> rows = state == null ? List.of() : metricRows(state.getMetrics());
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("location", locationName);
@@ -687,47 +763,44 @@ final class HopExecutionRepository {
     return result;
   }
 
-  private static Map<String, Object> castObjectMap(Map<?, ?> input) {
-    Map<String, Object> result = new LinkedHashMap<>();
-    for (Map.Entry<?, ?> entry : input.entrySet()) {
-      if (entry.getKey() != null) result.put(String.valueOf(entry.getKey()), entry.getValue());
-    }
-    return result;
-  }
-
+  /** A page of the top-level runs that match, newest first, with what can be read in a time. */
   private Map<String, Object> historyAtLocation(
       IExecutionInfoLocation location,
-      String locationName,
-      String path,
+      Predicate<Execution> matches,
       String normalizedStatus,
-      Long fromEpochMs,
-      Long toEpochMs,
       int offset,
-      int limit)
+      int limit,
+      Duration time,
+      HopExportedPaths paths)
       throws Exception {
+    long deadline = System.nanoTime() + time.toNanos();
     HopTopLevelRuns runs = new HopTopLevelRuns(location);
     List<Map<String, Object>> page = new ArrayList<>();
     int examined = 0;
     int matched = 0;
     boolean pageLimitReached = false;
     boolean runLimitReached = false;
+    boolean timeIsUp = false;
     for (String id : runs.ids()) {
+      if (System.nanoTime() >= deadline) {
+        timeIsUp = true;
+        break;
+      }
       Execution execution = runs.read(id);
       if (execution == null) continue;
       if (++examined > MAX_HISTORY_SCAN) {
         runLimitReached = true;
         break;
       }
-      if (!matchesExecution(execution, path, fromEpochMs, toEpochMs)) continue;
+      if (!matches.test(execution)) continue;
 
-      ExecutionState state = location.getExecutionState(id, false);
-      runs.learnChildren(state);
+      ExecutionState state = runs.state(id);
       if (!normalizedStatus.isBlank() && !normalizedStatus.equals(statusOf(state))) continue;
 
       matched++;
       if (matched <= offset) continue;
       if (page.size() < limit) {
-        page.add(summary(execution, state));
+        page.add(summary(execution, state, paths));
       } else {
         pageLimitReached = true;
         break;
@@ -735,15 +808,8 @@ final class HopExecutionRepository {
     }
 
     boolean hasMore = pageLimitReached || runLimitReached;
-    boolean scanTruncated = runLimitReached || runs.mayMissOlderRuns();
+    boolean scanTruncated = runLimitReached || timeIsUp || runs.mayMissOlderRuns();
     Map<String, Object> result = new LinkedHashMap<>();
-    result.put("location", locationName);
-    result.put("path", path == null ? "" : path);
-    result.put("status", normalizedStatus);
-    result.put("from_epoch_ms", fromEpochMs == null ? 0L : fromEpochMs);
-    result.put("to_epoch_ms", toEpochMs == null ? 0L : toEpochMs);
-    result.put("offset", offset);
-    result.put("limit", limit);
     result.put("count", matched);
     result.put("count_complete", !hasMore && !scanTruncated);
     result.put("returned", page.size());
@@ -754,16 +820,17 @@ final class HopExecutionRepository {
   }
 
   private boolean matchesExecution(
-      Execution execution, String path, Long fromEpochMs, Long toEpochMs) {
-    String query = path == null ? "" : path.trim().toLowerCase(Locale.ROOT);
-    if (!query.isBlank()) {
-      String filename = safePath(execution.getFilename()).toLowerCase(Locale.ROOT);
-      String name = safeText(execution.getName(), 512).toLowerCase(Locale.ROOT);
-      if (!filename.contains(query) && !name.contains(query)) return false;
-    }
+      Execution execution, String path, Long fromEpochMs, Long toEpochMs, HopExportedPaths paths) {
     long start = epoch(execution.getExecutionStartDate());
     if (fromEpochMs != null && start < fromEpochMs) return false;
-    return toEpochMs == null || start <= toEpochMs;
+    if (toEpochMs != null && start > toEpochMs) return false;
+    String query = path == null ? "" : path.trim().toLowerCase(Locale.ROOT);
+    if (query.isBlank()) return true;
+    String exported = exportedName(execution.getFilename());
+    return safePath(execution, paths).toLowerCase(Locale.ROOT).contains(query)
+        || (exported != null
+            && (HopExportedPaths.PACKAGE + exported).toLowerCase(Locale.ROOT).contains(query))
+        || safeText(execution.getName(), 512).toLowerCase(Locale.ROOT).contains(query);
   }
 
   /** A local run keeps the rows of its transforms together; other engines, a set for each one. */
@@ -818,12 +885,14 @@ final class HopExecutionRepository {
     if (!(location instanceof RemoteExecutionInfoLocation remote)) {
       return use(location, variables, metadataProvider, action);
     }
+    HopServerClient client = server(remote, variables, metadataProvider);
     try {
-      requireServer(remote, variables, metadataProvider);
+      // Hop's client waits minutes for a server that is off.
+      client.requireListener(LISTENER_TIMEOUT);
       return HopServerClient.within(
           SERVER_READ_TIMEOUT, () -> use(location, variables, metadataProvider, action));
     } catch (Exception failure) {
-      throw explained(failure);
+      throw explained(failure, client);
     }
   }
 
@@ -849,8 +918,7 @@ final class HopExecutionRepository {
     }
   }
 
-  /** Checks that the server is there, because Hop's client waits minutes for one that is off. */
-  private static void requireServer(
+  private static HopServerClient server(
       RemoteExecutionInfoLocation location,
       IVariables variables,
       IHopMetadataProvider metadataProvider)
@@ -864,12 +932,12 @@ final class HopExecutionRepository {
           "HOP_SERVER_NOT_DEFINED",
           "The audit location names a Hop server that is not defined in this project.");
     }
-    new HopServerClient(server, variables).requireListener(LISTENER_TIMEOUT);
+    return new HopServerClient(server, variables);
   }
 
-  private static Exception explained(Exception exception) {
+  private static Exception explained(Exception exception, HopServerClient client) {
     if (exception instanceof McpException) return exception;
-    HopServerFailure known = HopServerFailure.of(exception);
+    HopServerFailure known = client.explained(HopServerFailure.of(exception));
     if (known == null) return exception;
     if (!"HOP_SERVER_ERROR".equals(known.code())) return known.exception();
     return McpException.precondition(
@@ -884,13 +952,70 @@ final class HopExecutionRepository {
     return details == null ? "" : safeText(details.get(detail), 256);
   }
 
-  private Map<String, Object> summary(Execution execution, ExecutionState state)
-      throws McpException {
+  private Map<String, Object> summary(
+      IExecutionInfoLocation location, Execution execution, HopExportedPaths paths)
+      throws Exception {
+    ExecutionState state = location.getExecutionState(execution.getId(), false);
+    Map<String, Object> row = summary(execution, state, paths);
+    if (state == null && execution.getExecutionType() == ExecutionType.Action) {
+      addActionResult(row, location, execution);
+    }
+    return row;
+  }
+
+  /** Hop records no state for an action, but what it returned, with the data of its workflow. */
+  private static void addActionResult(
+      Map<String, Object> row, IExecutionInfoLocation location, Execution action)
+      throws HopException {
+    ExecutionData data;
+    try {
+      data = location.getExecutionData(action.getParentId(), action.getId());
+    } catch (HopException unreadable) {
+      return;
+    }
+    if (data == null) return;
+    if (!data.isFinished()) {
+      ExecutionState workflow = location.getExecutionState(action.getParentId(), false);
+      if (workflow != null && workflow.isRunning()) {
+        row.put("status", "running");
+        row.put("active", true);
+      }
+      return;
+    }
+    ActionResult result = actionResult(data);
+    long start = epoch(action.getExecutionStartDate());
+    long end = epoch(data.getCollectionDate());
+    row.put("end_epoch_ms", end);
+    row.put("duration_ms", end > 0L && start > 0L ? Math.max(0L, end - start) : 0L);
+    row.put("status", result.errors() > 0 ? "failed" : result.stopped() ? "stopped" : "finished");
+    row.put("failed", result.errors() > 0);
+    row.put("action_result", result.result());
+  }
+
+  private static ActionResult actionResult(ExecutionData data) {
+    RowBuffer stored =
+        data.getDataSets() == null ? null : data.getDataSets().get(ExecutionDataBuilder.KEY_RESULT);
+    Map<String, String> values = new LinkedHashMap<>();
+    if (stored != null && stored.getBuffer() != null) {
+      for (Object[] row : stored.getBuffer()) {
+        if (row != null && row.length > 1) {
+          values.put(String.valueOf(row[0]), String.valueOf(row[1]));
+        }
+      }
+    }
+    return new ActionResult(
+        "true".equals(values.get(ExecutionDataBuilder.RESULT_KEY_RESULT)),
+        Const.toLong(values.get(ExecutionDataBuilder.RESULT_KEY_ERRORS), 0),
+        "true".equals(values.get(ExecutionDataBuilder.RESULT_KEY_STOPPED)));
+  }
+
+  private Map<String, Object> summary(
+      Execution execution, ExecutionState state, HopExportedPaths paths) throws McpException {
     Map<String, Object> row = new LinkedHashMap<>();
     long start = epoch(execution.getExecutionStartDate());
     long end = state == null ? 0L : epoch(state.getExecutionEndDate());
     row.put("execution_id", safeText(execution.getId(), 256));
-    row.put("path", safePath(execution.getFilename()));
+    row.put("path", safePath(execution, paths));
     row.put("name", safeText(execution.getName(), 512));
     row.put("type", typeOf(execution.getExecutionType()));
     row.put("parent_id", safeText(execution.getParentId(), 256));
@@ -911,14 +1036,20 @@ final class HopExecutionRepository {
     return row;
   }
 
-  private static Map<String, Object> stateRow(String executionId) {
+  private static Map<String, Object> stateRow(Execution execution) {
     Map<String, Object> row = new LinkedHashMap<>();
-    row.put("execution_id", executionId);
+    row.put("execution_id", safeText(execution.getId(), 256));
     row.put("type", "");
     row.put("parent_id", "");
     row.put("name", "");
     row.put("status", "unavailable");
-    row.put("status_description", "");
+    row.put(
+        "status_description",
+        execution.getExecutionType() == ExecutionType.Action
+            ? "Hop keeps no state of an action; hop_execution_children of its workflow has its"
+                + " result."
+            : "Hop recorded no state: it was stopped before it started, or what ran it ended"
+                + " before saving one.");
     row.put("failed", false);
     row.put("running", false);
     row.put("finished", false);
@@ -995,20 +1126,28 @@ final class HopExecutionRepository {
     return errors;
   }
 
-  /** The definition of a path that a remote run read from an exported package. */
-  static String projectPath(String path) {
-    return path.startsWith(EXPORTED_PACKAGE) ? path.substring(EXPORTED_PACKAGE.length()) : path;
+  private HopExportedPaths exportedPaths() {
+    return new HopExportedPaths(
+        files, variables == null ? null : variables.getVariable(Execution.VARIABLE_HOP_PROJECT_ID));
   }
 
-  private String safePath(String filename) {
+  /**
+   * The name of a definition in the package that a remote run reads, such as {@code
+   * zip:file:///tmp/export_<id>.zip!load.hpl}, or null when it is another file.
+   */
+  private static String exportedName(String filename) {
+    int entry = filename != null && filename.startsWith("zip:") ? filename.lastIndexOf('!') : -1;
+    return entry < 0
+        ? null
+        : safeText(filename.substring(entry + 1).replace('\\', '/').replaceFirst("^/+", ""), 4096);
+  }
+
+  private String safePath(Execution execution, HopExportedPaths paths) {
+    String filename = execution.getFilename();
     if (filename == null || filename.isBlank()) return "";
-    // A remote run reads its definition from an exported package on the server, such as
-    // zip:file:///tmp/export_<id>.zip!flows/load.hpl. Keep the definition, not the server's path.
-    int entry = filename.startsWith("zip:") ? filename.lastIndexOf('!') : -1;
-    if (entry >= 0) {
-      String definition = filename.substring(entry + 1).replace('\\', '/').replaceFirst("^/+", "");
-      return EXPORTED_PACKAGE + safeText(definition, 4096);
-    }
+    // Never the path on the server.
+    String exported = exportedName(filename);
+    if (exported != null) return paths.of(exported, execution.getProjectId());
     try {
       Path path = Path.of(filename);
       if (!path.isAbsolute()) {

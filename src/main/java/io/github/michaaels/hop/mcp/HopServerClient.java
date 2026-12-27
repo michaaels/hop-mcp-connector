@@ -1,5 +1,6 @@
 package io.github.michaaels.hop.mcp;
 
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapperSupplier;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ProxySelector;
@@ -15,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -228,8 +230,9 @@ final class HopServerClient {
 
   /** The object as the server stores it, or null when it has none with that name. */
   String readMetadata(String type, String name) throws Exception {
-    Answer answer = metadata("GET", type + "/" + encoded(name), null);
-    if (answer.status() == 404) {
+    // To ask for an object that it does not have leaves an error with its trace in its log.
+    Answer names = metadata("GET", "list/" + type, null);
+    if (names.status() == 404) {
       // A server without this API also answers 404, so ask for something that every one has.
       if (metadata("GET", "types", null).status() == 404) {
         throw McpException.validation(
@@ -238,8 +241,20 @@ final class HopServerClient {
       }
       return null;
     }
+    require(names);
+    if (!contains(names.body(), name)) return null;
+    Answer answer = metadata("GET", type + "/" + encoded(name), null);
+    if (answer.status() == 404) return null;
     require(answer);
     return answer.body();
+  }
+
+  private static boolean contains(String names, String name) throws IOException {
+    for (Object item : new JacksonMcpJsonMapperSupplier().get().readValue(names, List.class)) {
+      // Not every file system tells them apart.
+      if (name.equalsIgnoreCase(String.valueOf(item))) return true;
+    }
+    return false;
   }
 
   void saveMetadata(String type, String json) throws Exception {
@@ -256,10 +271,27 @@ final class HopServerClient {
 
   // ---- HTTP
 
-  private static void require(Answer answer) throws McpException {
+  private void require(Answer answer) throws McpException {
     if (answer.status() < 200 || answer.status() >= 300) {
-      throw HopServerFailure.ofStatus(answer.status()).exception();
+      throw explained(HopServerFailure.ofStatus(answer.status())).exception();
     }
+  }
+
+  /** The same failure or, for a rejected password that this server cannot read, why that is. */
+  HopServerFailure explained(HopServerFailure failure) {
+    return failure != null
+            && "HOP_SERVER_UNAUTHORIZED".equals(failure.code())
+            && !StandardCharsets.US_ASCII.newEncoder().canEncode(credentials())
+        ? HopServerFailure.unreadableCredentials()
+        : failure;
+  }
+
+  /** The user and the password as they are sent, or an empty text without a user. */
+  private String credentials() {
+    String user = resolve(server.getUsername());
+    return user.isEmpty()
+        ? ""
+        : user + ":" + Encr.decryptPasswordOptionallyEncrypted(resolve(server.getPassword()));
   }
 
   private Answer send(String method, String path, String json, int maxBytes) throws Exception {
@@ -273,10 +305,8 @@ final class HopServerClient {
                     ? HttpRequest.BodyPublishers.noBody()
                     : HttpRequest.BodyPublishers.ofString(json));
     if (json != null) request.header("Content-Type", "application/json");
-    String user = resolve(server.getUsername());
-    if (!user.isEmpty()) {
-      String credentials =
-          user + ":" + Encr.decryptPasswordOptionallyEncrypted(resolve(server.getPassword()));
+    String credentials = credentials();
+    if (!credentials.isEmpty()) {
       request.header(
           "Authorization",
           "Basic "
@@ -301,9 +331,9 @@ final class HopServerClient {
       Throwable failure = failed.getCause();
       HopServerFailure known = HopServerFailure.of(failure);
       if (known != null) throw known.exception();
-      throw failure instanceof IOException unknown
-          ? unknown
-          : new IOException("The request to the Hop server failed", failure);
+      if (failure instanceof BoundedBody.TooLargeException tooLarge) throw tooLarge;
+      if (failure instanceof IOException) throw HopServerFailure.disconnected().exception();
+      throw new IOException("The request to the Hop server failed", failure);
     } finally {
       pending.cancel(true);
       client.shutdownNow();

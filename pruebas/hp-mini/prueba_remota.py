@@ -2,8 +2,9 @@
 """Prueba el MCP Connector contra un Hop Server de otro equipo, de principio a fin.
 
 Configura el servidor y su auditoría con las herramientas del MCP, ejecuta allí un flujo que va
-bien y otro que falla, busca la causa en la auditoría, lo corrige y lo repite. Al final corta
-sesiones a mitad de un flujo y comprueba que no queda nada en marcha en el servidor.
+bien y otro que falla, busca la causa en la auditoría, lo corrige y lo repite. Al final termina
+sesiones a mitad de un flujo, también de golpe, y comprueba que no queda nada en marcha en el
+servidor.
 
 Solo usa la biblioteca estándar de Python. Lo que imprime no lleva la dirección ni la contraseña
 del servidor, así que se puede copiar en CONTINUAR.md.
@@ -18,6 +19,7 @@ import getpass
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -72,7 +74,7 @@ class Sesion:
         self.registro = open(os.path.join(args.proyecto, "prueba-mcp.log"), "a", encoding="utf-8")
         self.proceso = subprocess.Popen(
             orden, cwd=args.hop, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=self.registro, text=True, encoding="utf-8")
+            stderr=self.registro, text=True, encoding="utf-8", start_new_session=True)
         self.numero = 0
         self.respuestas = {}
         self.aviso = threading.Condition()
@@ -141,10 +143,16 @@ class Sesion:
             raise Error(nombre + ": " + json.dumps(datos, ensure_ascii=False))
         return datos
 
-    def cierra(self):
-        """Cierra la entrada, como hace un agente al terminar, y dice cuánto tarda el proceso."""
+    def cierra(self, de_golpe=False):
+        """Cierra la entrada, como hace un agente al terminar, y dice cuánto tarda el proceso.
+
+        De golpe, le manda la señal que reciben los programas al cerrar la ventana de su terminal.
+        """
         inicio = time.time()
-        self.proceso.stdin.close()
+        if de_golpe:
+            os.killpg(self.proceso.pid, signal.SIGHUP)
+        else:
+            self.proceso.stdin.close()
         try:
             self.proceso.wait(30)
         except subprocess.TimeoutExpired:
@@ -264,8 +272,8 @@ def falla_y_corrige(mcp, sha_hija):
         comprueba("SELEC" in log, "El log del servidor dice por qué: la consulta está mal escrita",
                   log[-1200:])
         diagnostico = json.dumps(mcp.usa("hop_diagnose_execution", donde), ensure_ascii=False)
-        comprueba("Leer" in diagnostico, "El diagnóstico señala el paso que falló, «Leer»",
-                  diagnostico)
+        comprueba("Leer" in diagnostico and "Syntax error" in diagnostico,
+                  "El diagnóstico dice qué paso falló, «Leer», y por qué", diagnostico)
         historia = mcp.usa("hop_execution_history", {"location": AUDITORIA_REMOTA, "limit": 20})
         texto = json.dumps(historia, ensure_ascii=False)
         comprueba("prueba-carga" in texto and "prueba-bien" in texto,
@@ -289,18 +297,20 @@ def detiene(mcp):
 
 
 def corta_sesiones():
-    for herramienta in ("hop_execute", "hop_start_execution"):
+    for herramienta, de_golpe in (("hop_execute", False), ("hop_start_execution", False),
+                                  ("hop_start_execution", True)):
         for ruta in ("prueba-sinfin.hpl", "prueba-sinfin-w.hwf"):
             mcp = Sesion()
             numero = mcp.lanza(herramienta, {
                 "path": ruta, "run_configuration": SERVIDOR, "timeout_seconds": 300})
             arranca = espera(lambda: en_marcha() or mcp.error_de(numero), 120)
             problema = mcp.error_de(numero)
-            tardo = mcp.cierra()
+            tardo = mcp.cierra(de_golpe)
             parado = espera(lambda: not en_marcha(), 15)
             comprueba(
                 arranca and not problema and parado and tardo is not None,
-                "Sesión cortada a mitad de %s con %s: no queda nada en marcha" % (ruta, herramienta),
+                "Sesión %s a mitad de %s con %s: no queda nada en marcha"
+                % ("terminada de golpe" if de_golpe else "cerrada", ruta, herramienta),
                 problema or "arrancó: %s; el proceso tardó %s s; en marcha: %s"
                 % (bool(arranca), tardo, en_marcha()))
 

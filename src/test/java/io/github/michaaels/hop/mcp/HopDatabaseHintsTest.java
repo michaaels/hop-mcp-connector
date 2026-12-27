@@ -53,6 +53,19 @@ class HopDatabaseHintsTest {
   }
 
   @Test
+  void tellsAConnectionThatIsNotThereFromADatabaseThatIsNot() {
+    for (String name : new String[] {"sales", "my driver"}) {
+      String hint =
+          HopDatabaseHints.of(
+              "Relational database connection '"
+                  + name
+                  + "' not found. Please verify the connection name in the transform"
+                  + " configuration.");
+      assertTrue(hint.contains("no connection with that name"), hint);
+    }
+  }
+
+  @Test
   void doesNotGuess() {
     assertEquals("", HopDatabaseHints.of("ERROR: syntax error at or near \"SELEC\""));
     assertEquals("", HopDatabaseHints.of(null));

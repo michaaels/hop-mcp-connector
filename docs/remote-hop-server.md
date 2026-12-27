@@ -21,17 +21,19 @@ El conector se instala solo en tu PC. El equipo remoto necesita un Apache Hop 2.
    ./hop-encrypt.sh -server 'tu-contraseña'
    ```
 
-   Pon el resultado en `pwd/hop.pwd`, conservando el final: `cluster: OBF:…,default`. Ese formato solo la disimula, así que protege el archivo.
+   Pon el resultado en `pwd/hop.pwd`, conservando el final: `cluster: OBF:…,default`. Ese formato solo la disimula, así que protege el archivo. No uses `ñ` ni tildes en la contraseña: Hop Server la lee de otra forma y la rechaza aunque sea correcta.
 
-2. Arranca el servidor:
+2. Arranca el servidor con la dirección que ese equipo tiene en tu red, como `192.168.1.50`:
 
    ```sh
-   HOP_OPTIONS="-Xmx512m" ./hop-server.sh 0.0.0.0 8181
+   HOP_OPTIONS="-Xmx512m" ./hop-server.sh 192.168.1.50 8181
    ```
 
-   Con `0.0.0.0` acepta conexiones de otros equipos; con `localhost`, solo del suyo. Sin `HOP_OPTIONS`, Java puede llegar a usar 2 GB. En una prueba en Linux x64 con `-Xmx256m`, el proceso ocupó unos 380 MB después de ejecutar flujos pequeños.
+   Así solo escucha en esa dirección. Con `localhost` no acepta conexiones de otros equipos, y con `0.0.0.0` queda abierto en todas sus redes. Sin `HOP_OPTIONS`, Java puede llegar a usar 2 GB. En una HP Mini con un Atom N455 y 1 GB de RAM, con `-Xmx256m`, el proceso ocupó unos 360 MB al ejecutar flujos pequeños.
 
 3. Abre ese puerto en el firewall solo para tu red.
+
+4. Comprueba que los dos equipos tienen la misma hora. La auditoría y el log usan el reloj del servidor.
 
 `http` envía la contraseña y los datos sin cifrar. Úsalo en una red de confianza, a través de una VPN, o configura HTTPS en el servidor y activa `sslMode`.
 
@@ -110,10 +112,18 @@ Para configurarlo, el agente crea estos objetos con `hop_mutate_metadata`. Los n
 
 1. `hop_execute`, o `hop_start_execution` para no esperar, con la configuración `HP Mini`. Con `log_level` se pide más detalle.
 2. La respuesta incluye un bloque `remote` con la ubicación de la auditoría y el identificador de la ejecución en ella.
-3. `hop_execution_log` devuelve el log completo del servidor; `hop_diagnose_execution`, `hop_execution_detail` y `hop_execution_children` señalan qué acción o transform falló. `hop_data_profile` muestra las filas guardadas, si hay un perfil de datos.
+3. Si falla, `hop_diagnose_execution` dice qué componente falló y por qué, y qué mirar después. `hop_execution_children` muestra qué devolvió cada acción y qué transform falló; `hop_execution_log`, el log completo del servidor. `hop_data_profile` muestra las filas guardadas, si hay un perfil de datos.
 4. El agente corrige el flujo en tu proyecto y lo ejecuta de nuevo. No hay que copiar nada: Hop envía la versión corregida.
 
 Mientras un flujo se ejecuta, el servidor actualiza la auditoría cada 5 segundos. Se cambia con `dataLoggingInterval`, en milisegundos.
+
+### Si se corta la red
+
+El flujo sigue en el servidor y el conector sigue preguntando por él:
+
+- `hop_execution_status` dice en `server_silent_seconds` cuántos segundos lleva el servidor sin responder.
+- Una orden de parar se repite hasta que el servidor la recibe. Mientras tanto, el estado es `stopping`.
+- `hop_execute` espera un minuto. Después responde `connection lost` con un `operation_id`: con él, `hop_execution_status` da el resultado cuando vuelve la red y `hop_stop_execution` detiene el flujo.
 
 ## Si algo falla
 
@@ -122,13 +132,15 @@ Mientras un flujo se ejecuta, el servidor actualiza la auditoría cada 5 segundo
 | `HOP_SERVER_REFUSED` | El servidor no está arrancado, el puerto es otro o se inició en `localhost` |
 | `HOP_SERVER_TIMEOUT` o `HOP_SERVER_UNREACHABLE` | El equipo está apagado, en otra red o detrás de un firewall |
 | `HOP_SERVER_HOST_UNKNOWN` | El nombre del equipo no se resuelve; usa su IP |
-| `HOP_SERVER_UNAUTHORIZED` | El usuario o la contraseña: compara `pwd/hop.pwd` del servidor con la variable de tu PC |
+| `HOP_SERVER_DISCONNECTED` | El servidor cortó la conexión sin responder; puede estar reiniciándose |
+| `HOP_SERVER_UNAUTHORIZED` | El usuario o la contraseña: compara `pwd/hop.pwd` del servidor con la variable de tu PC, y no uses `ñ` ni tildes |
 | `HOP_SERVER_TLS` | `sslMode` no coincide con el servidor, o Java no confía en su certificado |
 | `HOP_SERVER_AUDIT_UNAVAILABLE` | El servidor no tiene esa ubicación de auditoría; créala allí con el parámetro `server` |
 | `REMOTE_RUN_NOT_READY` | Falta un objeto o el valor de una variable; el mensaje dice cuál |
-| Estado `connection lost` | El servidor dejó de responder durante un minuto. La ejecución puede seguir allí: búscala en la auditoría |
-
-Los cortes de red más breves no interrumpen la ejecución.
+| `REMOTE_RUN_REJECTED` | El servidor no pudo arrancar el flujo. El mensaje dice qué componente falló y por qué; suele ser una conexión a una base de datos |
+| `REMOTE_RUN_NOT_STOPPED` | El servidor responde que no puede detener el flujo. Míralo en su página de estado |
+| Estado `connection lost` | El servidor no responde desde hace un minuto. El flujo puede seguir allí; continúa con su `operation_id` |
+| Estado `unavailable` en el historial | Hop anotó la ejecución, pero no su estado: se detuvo antes de arrancar, o el servidor se apagó antes de guardarlo |
 
 ## Conexiones a bases de datos
 
@@ -147,7 +159,7 @@ En la carpeta de auditoría del servidor quedan una copia del flujo, los metadat
 
 ## Límites
 
-- Una ejecución lanzada desde el MCP dura como máximo 15 minutos y se detiene si se cierra la sesión. Para procesos largos o programados, lánzalos con Hop y lee su auditoría con el MCP.
+- Una ejecución lanzada desde el MCP dura como máximo 15 minutos y se detiene si se cierra la sesión, también al cerrar la ventana de la terminal. Si en ese momento no hay red, o tu PC se apaga de golpe, sigue en el servidor: detenla en su página de estado, `http://192.168.1.50:8181/hop/status/`. Para procesos largos o programados, lánzalos con Hop y lee su auditoría con el MCP.
 - Funcionan los motores `Local` y `Remote`.
 - Del log se leen los primeros 4 millones de caracteres; si hay más, la respuesta trae `complete: false`.
 - Hop anota como terminada una ejecución que se detuvo, y deja sin final la que se corta al apagar el servidor.

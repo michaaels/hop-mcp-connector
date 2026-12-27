@@ -43,6 +43,7 @@ clave() {
   read -rsp "Repítela: " otra; echo
   [ -n "$una" ] && [ "$una" = "$otra" ] || falla "No coinciden o está vacía. No se ha cambiado nada."
   [[ $una != *[![:ascii:]]* ]] || falla "Hop Server no admite la ñ ni las tildes en su contraseña. No se ha cambiado nada."
+  echo "Convirtiendo la contraseña. En un equipo lento tarda más de un minuto."
   linea=$(cd "$HOP" && HOP_OPTIONS=-Xmx128m ./hop-encrypt.sh -server "$una" 2> /dev/null | grep '^OBF:' | tail -1)
   [ -n "$linea" ] || falla "Hop no pudo convertir la contraseña. No se ha cambiado nada."
   (umask 077; printf 'cluster: %s,default\n' "$linea" > "$HOP/pwd/hop.pwd.nuevo")

@@ -381,6 +381,8 @@ class HopMetadataMutatorTest {
       } else if (failedReads > 0) {
         failedReads--;
         status = 500;
+      } else if (exchange.getRequestURI().getPath().contains("/list/")) {
+        body = stored == null ? "[]" : "[\"audit\"]";
       } else {
         body = stored == null ? "" : stored;
         status = stored == null ? 404 : 200;

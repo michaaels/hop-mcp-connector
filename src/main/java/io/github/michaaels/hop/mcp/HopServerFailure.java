@@ -6,6 +6,7 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.http.HttpTimeoutException;
 import java.nio.channels.UnresolvedAddressException;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLException;
@@ -17,6 +18,9 @@ import javax.net.ssl.SSLException;
 record HopServerFailure(String code, String message, String hint, boolean timeout) {
   private static final Pattern HTTP_STATUS = Pattern.compile("HTTP Status (\\d{3})");
   private static final int MAX_CAUSES = 20;
+  // With these the server answered, though not with what was asked for.
+  private static final Set<String> ANSWERS =
+      Set.of("HOP_SERVER_UNAUTHORIZED", "HOP_SERVER_NOT_FOUND", "HOP_SERVER_ERROR");
 
   /** The failure that Hop's client or this connector met, or null when it is another problem. */
   static HopServerFailure of(Throwable failure) {
@@ -29,6 +33,38 @@ record HopServerFailure(String code, String message, String hint, boolean timeou
       depth++;
     }
     return found;
+  }
+
+  /** Whether a request got no answer, because the server or the network to it is off. */
+  static boolean isSilence(Throwable failure) {
+    int depth = 0;
+    for (Throwable cause = failure; cause != null && depth < MAX_CAUSES; cause = cause.getCause()) {
+      if (cause instanceof McpException typed && typed.code().startsWith("HOP_SERVER_")) {
+        return !ANSWERS.contains(typed.code());
+      }
+      depth++;
+    }
+    HopServerFailure known = of(failure);
+    return known != null && !ANSWERS.contains(known.code());
+  }
+
+  /** Hop Server reads the user and the password in another encoding than Hop sends them. */
+  static HopServerFailure unreadableCredentials() {
+    return failure(
+        "HOP_SERVER_UNAUTHORIZED",
+        "The Hop server rejected the user or the password.",
+        "One of them has a character, such as ñ or a letter with an accent, that a Hop server"
+            + " reads in another way, so it rejects even the right password. Use a password with"
+            + " only unaccented letters, digits and signs, in pwd/hop.pwd of the server and in the"
+            + " password variable.");
+  }
+
+  /** The connection ended without an answer. */
+  static HopServerFailure disconnected() {
+    return failure(
+        "HOP_SERVER_DISCONNECTED",
+        "The connection to the Hop server ended before it answered.",
+        "Check that it is running, and ask again: it may be restarting.");
   }
 
   static HopServerFailure ofStatus(int status) {
@@ -82,7 +118,8 @@ record HopServerFailure(String code, String message, String hint, boolean timeou
           "HOP_SERVER_REFUSED",
           "Nothing accepts connections on the host and port of the Hop server.",
           "Start hop-server there and check the port. A server started on localhost only accepts"
-              + " connections from its own machine; start it on 0.0.0.0 or on its address.");
+              + " connections from its own machine; start it on the address that it has in your"
+              + " network.");
     }
     if (cause instanceof SSLException) {
       return failure(

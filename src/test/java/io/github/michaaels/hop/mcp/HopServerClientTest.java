@@ -54,12 +54,13 @@ class HopServerClientTest {
 
   @Test
   void sendsTheUserAndReadsAnObject() throws Exception {
+    answer("/hop/api/v1/metadata/list/execution-info-location", 200, "[\"other\",\"my audit\"]");
     answer(
         "/hop/api/v1/metadata/execution-info-location/my%20audit", 200, "{\"name\":\"my audit\"}");
     assertEquals(
         "{\"name\":\"my audit\"}",
         client(port()).readMetadata("execution-info-location", "my audit"));
-    assertEquals(1, requests.size());
+    assertEquals(2, requests.size());
     assertTrue(
         requests.getFirst().endsWith("Basic Y2x1c3RlcjpzZWNyZXQtdmFsdWU="), requests::toString);
   }
@@ -84,6 +85,12 @@ class HopServerClientTest {
 
   @Test
   void tellsAMissingObjectFromAServerWithoutTheApi() throws Exception {
+    // It does not ask for what is not there, because the server would log an error for that.
+    answer("/hop/api/v1/metadata/list/execution-info-location", 200, "[\"audit\"]");
+    assertNull(client(port()).readMetadata("execution-info-location", "none"));
+    assertEquals(1, requests.size(), requests::toString);
+
+    http.removeContext("/hop/api/v1/metadata/list/execution-info-location");
     answer("/hop/api/v1/metadata/types", 200, "[]");
     assertNull(client(port()).readMetadata("execution-info-location", "none"));
     http.removeContext("/hop/api/v1/metadata/types");
@@ -95,7 +102,36 @@ class HopServerClientTest {
   }
 
   @Test
+  void saysThatTheServerCannotReadAPasswordWithOtherThanAsciiCharacters() throws Exception {
+    answer("/hop/stopPipeline", 401, "");
+    McpException plain =
+        assertThrows(McpException.class, () -> client(port()).stopPipeline("load", "1"));
+    assertTrue(plain.getMessage().contains("pwd/hop.pwd of the server"), plain.getMessage());
+    HopServerClient accented =
+        new HopServerClient(
+            new HopServerMeta("s", "127.0.0.1", "" + port(), "cluster", "contraseña"),
+            new Variables());
+    McpException unreadable =
+        assertThrows(McpException.class, () -> accented.stopPipeline("load", "1"));
+    assertEquals("HOP_SERVER_UNAUTHORIZED", unreadable.code());
+    assertTrue(unreadable.getMessage().contains("ñ or a letter with an accent"));
+    assertFalse(unreadable.getMessage().contains("contraseña"));
+    assertNull(accented.explained(null));
+    assertEquals("HOP_SERVER_ERROR", accented.explained(HopServerFailure.ofStatus(500)).code());
+  }
+
+  @Test
+  void saysThatTheConnectionEndedWithoutAnAnswer() throws Exception {
+    http.createContext("/hop/stopPipeline", com.sun.net.httpserver.HttpExchange::close);
+    McpException ended =
+        assertThrows(McpException.class, () -> client(port()).stopPipeline("load", "1"));
+    assertEquals("HOP_SERVER_DISCONNECTED", ended.code());
+    assertTrue(HopServerFailure.isSilence(ended));
+  }
+
+  @Test
   void boundsAnAnswerAndHidesTheAddressAndTheUser() throws Exception {
+    answer("/hop/api/v1/metadata/list/server", 200, "[\"x\",\"y\"]");
     answer(
         "/hop/api/v1/metadata/server/x", 200, "x".repeat(HopServerClient.MAX_METADATA_BYTES + 1));
     IOException large =

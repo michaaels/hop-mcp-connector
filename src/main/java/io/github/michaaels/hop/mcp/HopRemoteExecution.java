@@ -22,6 +22,11 @@ final class HopRemoteExecution {
   private static final Duration LISTENER_TIMEOUT = Duration.ofSeconds(5);
   private static final Duration AUDIT_CLOSE_TIMEOUT = Duration.ofSeconds(3);
   private static final Duration AUDIT_LOOKUP_TIMEOUT = Duration.ofSeconds(20);
+  private static final int MAX_LOG_IN_A_MESSAGE = 512 * 1024;
+  // Both fit in the message of an error, which is cut at 512 characters.
+  private static final int MAX_REASON = 460;
+  private static final int MIN_REASON = 200;
+  private static final Duration LOG_MARGIN = Duration.ofSeconds(2);
 
   private HopRemoteExecution() {}
 
@@ -41,14 +46,14 @@ final class HopRemoteExecution {
     }
     // Before the check for a cancellation that comes with the worker: whoever closes the session
     // either sees that this run goes to a server or cancels it before it does.
-    progress.goesToServer();
+    progress.goesToServer(setup);
     HopServerClient client = new HopServerClient(setup.serverMeta(), request.variables());
     HopRemoteRun.Engine engine;
     try {
       client.requireListener(LISTENER_TIMEOUT);
       engine = engine(request, configuration, client);
     } catch (Exception failure) {
-      throw explained(failure);
+      throw explained(failure, client, List.of(), 0);
     }
 
     long started = System.currentTimeMillis();
@@ -61,26 +66,30 @@ final class HopRemoteExecution {
       outcome = future.get(request.timeoutSeconds(), TimeUnit.SECONDS);
     } catch (InterruptedException cancelled) {
       lifecycle.cancel();
-      engine.stopOnServer();
+      boolean stops = HopRemoteRun.stop(engine::stopOnServer, progress);
       future.cancel(true);
+      if (!stops && !progress.abandoned()) throw notStopped();
       Thread.currentThread().interrupt();
       throw cancelled;
     } catch (TimeoutException timeout) {
       lifecycle.cancel();
       timedOut = true;
-      outcome =
-          new HopRemoteRun.Outcome(
-              "timeout",
-              false,
-              -1,
-              engine.stopOnServer()
-                  ? "The Hop server was told to stop the run."
-                  : "The Hop server could not be told to stop the run, which may still go on"
-                      + " there.");
+      String problem;
+      if (!HopRemoteRun.stop(engine::stopOnServer, progress)) problem = notStopped().getMessage();
+      else if (progress.serverObjectId() != null)
+        problem = "The Hop server was told to stop the run.";
+      else
+        problem =
+            "The Hop server did not say in time that it took the run. If it did, it is"
+                + " told to stop it.";
+      outcome = new HopRemoteRun.Outcome("timeout", false, -1, problem);
       future.cancel(true);
     } catch (ExecutionException failure) {
       throw explained(
-          failure.getCause() instanceof Exception cause ? cause : new Exception(failure));
+          failure.getCause() instanceof Exception cause ? cause : new Exception(failure),
+          client,
+          engine.components(),
+          System.currentTimeMillis() - started);
     } finally {
       executor.shutdownNow();
     }
@@ -110,18 +119,111 @@ final class HopRemoteExecution {
         client);
   }
 
-  /** Hop reports a server that rejects a run in many layers; the reason is what helps. */
-  private static Exception explained(Exception failure) {
+  private static McpException notStopped() {
+    return McpException.execution(
+        HopExecutionManager.NOT_STOPPED,
+        "The Hop server answers that it cannot stop the run, which may still go on there. Look at"
+            + " its status page.");
+  }
+
+  /**
+   * Hop reports a server that rejects a run in many layers; the reason is what helps.
+   *
+   * @param components who can say why in the log that the server sends along: the definition, and
+   *     then what it has
+   * @param millis how long ago the run began
+   */
+  private static Exception explained(
+      Exception failure, HopServerClient client, List<String> components, long millis) {
     if (failure instanceof McpException || failure instanceof InterruptedException) return failure;
-    HopServerFailure known = HopServerFailure.of(failure);
-    if (known != null) return known.exception();
     Throwable reason = failure;
     for (int i = 0; i < 20 && reason.getCause() != null; i++) reason = reason.getCause();
-    String message = SensitiveData.sanitizeExceptionMessage(reason);
+    String message = reason.getMessage();
+    if (message == null || message.isBlank()) message = "No reason was given.";
+    HopLogErrors.LogError logged =
+        logged(message, components, Duration.ofMillis(millis).plus(LOG_MARGIN));
+    HopServerFailure known = logged == null ? client.explained(HopServerFailure.of(failure)) : null;
+    if (known != null) return known.exception();
+    String hint = logged == null ? "" : HopDatabaseHints.of(logged.text());
+    if (!hint.isEmpty()) hint = "\nFrom the server: " + hint;
+    String told =
+        logged == null
+            ? message.strip()
+            : logged.told(Math.max(MIN_REASON, MAX_REASON - hint.length()));
     return McpException.execution(
         "REMOTE_RUN_REJECTED",
-        "The run did not start on the Hop server: "
-            + (message == null || message.isBlank() ? "no reason was given" : message.strip()));
+        "The run did not start on the Hop server. " + SensitiveData.redactText(told) + hint);
+  }
+
+  /**
+   * What a component of this run said in the log that the server sends, which also has errors of
+   * other things and of earlier runs, or null. What the definition itself says only is a
+   * consequence.
+   */
+  private static HopLogErrors.LogError logged(
+      String message, List<String> components, Duration time) {
+    String log = message.substring(Math.max(0, message.length() - MAX_LOG_IN_A_MESSAGE));
+    HopLogErrors.LogError general = null;
+    HopLogErrors.LogError found = null;
+    for (HopLogErrors.LogError error : HopLogErrors.since(HopLogErrors.apart(log), time)) {
+      int position = components.indexOf(error.component().replaceFirst("\\.\\d+$", ""));
+      if (position > 0) found = error;
+      if (position == 0) general = error;
+    }
+    return found == null ? general : found;
+  }
+
+  /**
+   * What a caller gets when the server of its run does not answer. The run is still followed, as
+   * the operation with this id.
+   */
+  static Map<String, Object> withoutNews(
+      HopRunRequest request, HopRunProgress progress, long started, String operationId) {
+    String why = progress.silence();
+    Map<String, Object> result =
+        HopNative.executionResult(
+            request.isPipeline() ? "pipeline" : "workflow",
+            request.file(),
+            request.variables().resolve(request.runConfiguration()),
+            progress.logChannelId(),
+            false,
+            -1,
+            "connection lost",
+            started,
+            false);
+    result.put("operation_id", operationId);
+    result.put(
+        "remote",
+        remote(
+            progress.setup(),
+            progress,
+            "",
+            List.of(
+                "The Hop server does not say how the run goes, so it may still go on there. "
+                    + (why.isEmpty() ? "" : why + " ")
+                    + "The connector keeps asking.")));
+    result.put(
+        "diagnostics",
+        "Use hop_execution_status with operation_id: it has the result once the server answers."
+            + " hop_stop_execution stops the run.");
+    return result;
+  }
+
+  private static Map<String, Object> remote(
+      HopRemoteSetup setup, HopRunProgress progress, String executionId, List<String> problems) {
+    Map<String, Object> remote = new LinkedHashMap<>();
+    remote.put("server", setup.server());
+    remote.put("server_run_configuration", setup.serverRunConfiguration());
+    remote.put(
+        "server_object_id", progress.serverObjectId() == null ? "" : progress.serverObjectId());
+    remote.put("audit_location", auditLocation(setup));
+    remote.put("audit_execution_id", executionId);
+    remote.put("problems", problems);
+    return remote;
+  }
+
+  private static String auditLocation(HopRemoteSetup setup) {
+    return setup.auditReaders().isEmpty() ? "" : setup.auditReaders().getFirst();
   }
 
   private static Map<String, Object> result(
@@ -145,7 +247,7 @@ final class HopRemoteExecution {
             started,
             timedOut);
     String serverObjectId = progress.serverObjectId() == null ? "" : progress.serverObjectId();
-    String location = setup.auditReaders().isEmpty() ? "" : setup.auditReaders().getFirst();
+    String location = auditLocation(setup);
     List<String> problems = new ArrayList<>();
     if (!outcome.problem().isEmpty()) problems.add(outcome.problem());
     String executionId = "";
@@ -177,14 +279,7 @@ final class HopRemoteExecution {
     }
     problems.addAll(setup.auditProblems());
 
-    Map<String, Object> remote = new LinkedHashMap<>();
-    remote.put("server", setup.server());
-    remote.put("server_run_configuration", setup.serverRunConfiguration());
-    remote.put("server_object_id", serverObjectId);
-    remote.put("audit_location", location);
-    remote.put("audit_execution_id", executionId);
-    remote.put("problems", problems);
-    result.put("remote", remote);
+    result.put("remote", remote(setup, progress, executionId, problems));
     result.put(
         "diagnostics",
         executionId.isEmpty()

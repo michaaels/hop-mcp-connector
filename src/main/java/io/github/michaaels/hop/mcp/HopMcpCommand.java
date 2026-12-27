@@ -171,14 +171,28 @@ public class HopMcpCommand implements Runnable, IHopCommand, IHasHopMetadataProv
               liveUiEventBroker);
 
       logStartup(files, webClient, liveUiEventBroker);
+      // A client closes the input to end this process, but it also can end by a signal, as when
+      // its terminal is closed. Then only this can still stop the runs on a Hop server.
+      Thread onExit = new Thread(service::close, "hop-mcp-connector-exit");
+      Runtime.getRuntime().addShutdownHook(onExit);
       try (HopMcpServer server = new HopMcpServer(service, System.in, protocolOut)) {
         server.awaitEof();
+      } finally {
+        forget(onExit);
       }
     } catch (Exception e) {
       log.logError("MCP Connector for Apache Hop failed", e);
       throw new RuntimeException(e);
     } finally {
       Thread.currentThread().setContextClassLoader(previousContextClassLoader);
+    }
+  }
+
+  private static void forget(Thread onExit) {
+    try {
+      Runtime.getRuntime().removeShutdownHook(onExit);
+    } catch (IllegalStateException alreadyEnding) {
+      // It runs, and waits for the close that goes on here.
     }
   }
 

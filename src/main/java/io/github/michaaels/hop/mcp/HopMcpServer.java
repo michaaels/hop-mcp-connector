@@ -570,7 +570,9 @@ final class HopMcpServer implements AutoCloseable {
                 iDefault(a, "max_edges", 200)));
     add(
         "hop_validate",
-        "Run safe structural validation without field/database resolution.",
+        service.isToolEnabled("hop_deep_check")
+            ? "Run safe structural validation without field/database resolution. hop_deep_check finds a field that does not exist."
+            : "Run safe structural validation without field/database resolution.",
         schema(
             Map.of("path", boundedString(4096, "Project-relative definition path")),
             List.of("path")),
@@ -674,7 +676,7 @@ final class HopMcpServer implements AutoCloseable {
     add(
         "hop_execute",
         service.usesHopServers()
-            ? "Execute one pipeline/workflow with a bounded timeout, here or, with a Remote run configuration, on its Hop server. A remote result names its audit record; read the complete log with hop_execution_log."
+            ? "Execute one pipeline/workflow with a bounded timeout, here or, with a Remote run configuration, on its Hop server. A remote result names its audit record; read the complete log with hop_execution_log. When the server stops answering for a minute, the result has an operation_id: the run goes on, and hop_execution_status follows it."
             : "Execute one local pipeline/workflow with a bounded timeout. Disabled unless started with --allow-execution.",
         schema(
             Map.of(
@@ -723,7 +725,8 @@ final class HopMcpServer implements AutoCloseable {
                 sDefault(a, "log_level", null)));
     add(
         "hop_execution_status",
-        "Get the state and result of an asynchronous execution.",
+        "Get the state and result of an asynchronous execution. server_silent_seconds says for how"
+            + " long the Hop server of a run does not answer; the run is followed until it does.",
         schema(
             Map.of("operation_id", boundedString(64, "Execution operation ID")),
             List.of("operation_id")),
@@ -748,11 +751,13 @@ final class HopMcpServer implements AutoCloseable {
                     "failed",
                     "stopped",
                     "unknown",
+                    "unavailable",
                     "RUNNING",
                     "FINISHED",
                     "FAILED",
                     "STOPPED",
-                    "UNKNOWN"),
+                    "UNKNOWN",
+                    "UNAVAILABLE"),
                 "from_epoch_ms",
                 boundedInteger(0, Long.MAX_VALUE, "Optional inclusive execution start lower bound"),
                 "to_epoch_ms",
@@ -914,7 +919,8 @@ final class HopMcpServer implements AutoCloseable {
                 strings(a.get("fields"), "fields")));
     add(
         "hop_stop_execution",
-        "Request cancellation of an asynchronous execution.",
+        "Request cancellation of an asynchronous execution. A run on a Hop server stays in stopping"
+            + " until the server gets the stop, also when the network to it is cut.",
         schema(
             Map.of("operation_id", boundedString(64, "Execution operation ID")),
             List.of("operation_id")),
@@ -2748,7 +2754,9 @@ final class HopMcpServer implements AutoCloseable {
                         HopDiagnosisService.MAX_VALUE_LENGTH, "Redacted native state description"),
                 "error_count",
                     boundedInteger(
-                        0, HopExecutionRepository.MAX_ERRORS, "Observed native error count"),
+                        0,
+                        HopExecutionRepository.MAX_ERRORS,
+                        "Errors that the state or, of a failed run, its log reports"),
                 "errors", stringArray(20),
                 "reason", boundedString(128, "Reason execution evidence was unavailable")),
             List.of("available"));
@@ -2758,7 +2766,9 @@ final class HopMcpServer implements AutoCloseable {
                 "timestamp", boundedInteger(0, Long.MAX_VALUE, "Log timestamp"),
                 "level", boundedString(32, "Log level"),
                 "message",
-                    boundedString(HopDiagnosisService.MAX_VALUE_LENGTH, "Redacted log message")),
+                    boundedString(
+                        HopDiagnosisService.MAX_LOG_ERROR_LENGTH,
+                        "Redacted error with its reason, without the stack trace")),
             List.of("timestamp", "level", "message"));
     Map<String, Object> logsEvidence =
         schema(
@@ -3459,7 +3469,11 @@ final class HopMcpServer implements AutoCloseable {
             "error",
             executionErrorSchema(),
             "stop_requested",
-            bool("Whether cancellation was requested")),
+            bool("Whether cancellation was requested"),
+            "server_silent_seconds",
+            nonNegativeInteger(
+                "For how long the Hop server of the run does not answer; the connector keeps"
+                    + " asking, and repeats a stop until the server gets it")),
         List.of(
             "operation_id",
             "path",
@@ -3749,9 +3763,12 @@ final class HopMcpServer implements AutoCloseable {
             "start_epoch_ms", nonNegativeInteger("Execution start time"),
             "end_epoch_ms", nonNegativeInteger("Execution end time or zero"),
             "duration_ms", nonNegativeInteger("Execution duration or zero"),
-            "status", boundedString(256, "Native execution status"),
+            "status",
+                boundedString(
+                    256, "Native execution status; unavailable when Hop recorded no state of it"),
             "failed", bool("Whether native state reports failure"),
-            "active", bool("Whether native state reports an active execution")),
+            "active", bool("Whether native state reports an active execution"),
+            "action_result", bool("What a finished action returned, which chooses its next hop")),
         List.of(
             "execution_id",
             "path",
@@ -4019,6 +4036,9 @@ final class HopMcpServer implements AutoCloseable {
         "finished_at",
             boundedInteger(0, Long.MAX_VALUE, "Execution finish time in epoch milliseconds"),
         "diagnostics", boundedString(512, "Pointer to bounded Hop log output"),
+        "operation_id",
+            boundedString(
+                64, "Operation that follows the run, when its Hop server stopped answering"),
         "remote",
             schema(
                 fields(

@@ -27,12 +27,15 @@ final class HopDiagnosisService {
   static final int MAX_POSSIBLE_CAUSES = 50;
   static final int MAX_RECOMMENDATIONS = 50;
   static final int MAX_LOG_ERRORS = 20;
+  // The reason of an error, with its date and its component.
+  static final int MAX_LOG_ERROR_LENGTH = HopLogErrors.MAX_TEXT_LENGTH + 560;
   static final int MAX_CONNECTIONS = 100;
   static final int MAX_METADATA_REFERENCES = 200;
   static final int MAX_PARAMETERS = 100;
   static final int MAX_METRICS = 100;
   static final int MAX_METRIC_VALUES = 16;
   static final int MAX_VALUE_LENGTH = 1024;
+  private static final int MAX_CAUSE_LENGTH = 900;
 
   private static final Pattern VARIABLE_REFERENCE = Pattern.compile("\\$\\{([^}]{1,256})}");
 
@@ -70,26 +73,28 @@ final class HopDiagnosisService {
       int previousLimit)
       throws Exception {
     validate(location, executionId, channelId, previousLimit);
+    boolean storedLog = channelId == null || channelId.isBlank();
     Map<String, Object> executionSnapshot =
-        executions.diagnosticSnapshot(location, executionId, previousLimit);
+        executions.diagnosticSnapshot(
+            location, executionId, previousLimit, storedLog ? MAX_LOG_ERRORS + 1 : 0);
     Map<String, Object> detail = objectMap(executionSnapshot.get("detail"));
     Map<String, Object> summary = objectMap(detail.get("execution"));
     String path = safeText(summary.get("path"), MAX_PATH_LENGTH);
     String runConfiguration = safeText(summary.get("run_configuration"), 512);
 
-    Evidence executionEvidence = executionEvidence(detail, summary);
     Evidence metricEvidence = metricsEvidence(objectMap(executionSnapshot.get("metrics")));
     Evidence logEvidence =
-        channelId == null || channelId.isBlank()
-            ? storedLogEvidence(location, executionId)
+        storedLog
+            ? storedLogEvidence(executionSnapshot.get("log_errors"))
             : logsEvidence(channelId, includeGeneral, logFrom, logTo);
-    Evidence definitionEvidence = definitionEvidence(HopExecutionRepository.projectPath(path));
+    Evidence executionEvidence = executionEvidence(detail, summary, logEvidence);
+    Evidence definitionEvidence = definitionEvidence(path);
     Evidence configurationEvidence = configurationEvidence(path, runConfiguration);
     Evidence previousEvidence =
         previousEvidence(objectMap(executionSnapshot.get("history")), executionId);
 
     List<Map<String, Object>> facts = new ArrayList<>();
-    addExecutionFacts(facts, summary, detail);
+    addExecutionFacts(facts, summary, executionEvidence);
     addEvidenceFacts(
         facts,
         metricEvidence,
@@ -107,7 +112,7 @@ final class HopDiagnosisService {
             previousEvidence);
     List<Map<String, Object>> recommendations =
         recommendations(
-            path, logEvidence, definitionEvidence, configurationEvidence, previousEvidence);
+            summary, logEvidence, definitionEvidence, configurationEvidence, previousEvidence);
 
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("location", location);
@@ -149,7 +154,8 @@ final class HopDiagnosisService {
     return result;
   }
 
-  private Evidence executionEvidence(Map<String, Object> detail, Map<String, Object> summary) {
+  private static Evidence executionEvidence(
+      Map<String, Object> detail, Map<String, Object> summary, Evidence logs) {
     Map<String, Object> state = objectMap(detail.get("state"));
     Map<String, Object> value = new LinkedHashMap<>();
     value.put("available", true);
@@ -160,7 +166,12 @@ final class HopDiagnosisService {
     value.put("state_status", safeText(state.get("status"), 64));
     value.put("state_description", safeText(state.get("status_description"), MAX_VALUE_LENGTH));
     Object errors = detail.get("errors");
-    value.put("error_count", errors instanceof List<?> list ? Math.min(list.size(), 50) : 0);
+    // Hop rarely keeps the errors with the state of a run; its log has them.
+    int logged =
+        Boolean.TRUE.equals(summary.get("failed"))
+            ? numberValue(logs.value().get("error_count")).intValue()
+            : 0;
+    value.put("error_count", Math.min(50, Math.max(list(errors).size(), logged)));
     value.put("errors", boundedStrings(errors, 20, MAX_VALUE_LENGTH));
     return new Evidence(value, true, false);
   }
@@ -193,62 +204,71 @@ final class HopDiagnosisService {
   }
 
   /** The errors of the log kept with the execution, also when it ran on a Hop server. */
-  private Evidence storedLogEvidence(String location, String executionId) {
-    try {
-      List<String> lines = executions.logErrors(location, executionId, MAX_LOG_ERRORS + 1);
-      List<Map<String, Object>> errors =
-          lines.stream()
-              .limit(MAX_LOG_ERRORS)
-              .map(
-                  line ->
-                      Map.<String, Object>of(
-                          "timestamp",
-                          0,
-                          "level",
-                          "Error",
-                          "message",
-                          safeText(line, MAX_VALUE_LENGTH)))
-              .toList();
-      Map<String, Object> value = new LinkedHashMap<>();
-      value.put("available", true);
-      value.put("event_count", lines.size());
-      value.put("error_count", lines.size());
-      value.put("errors", errors);
-      value.put("truncated", lines.size() > errors.size());
-      return new Evidence(value, true, lines.size() > errors.size());
-    } catch (Exception error) {
-      return unavailable("LOGS_UNAVAILABLE");
+  private static Evidence storedLogEvidence(Object found) {
+    if (!(found instanceof List<?> errors)) return unavailable("LOGS_UNAVAILABLE");
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (Object item : errors) {
+      if (rows.size() == MAX_LOG_ERRORS) break;
+      if (item instanceof HopLogErrors.LogError error) rows.add(logError(0L, error.dated()));
     }
+    Map<String, Object> value = new LinkedHashMap<>();
+    value.put("available", true);
+    value.put("event_count", errors.size());
+    value.put("error_count", errors.size());
+    value.put("errors", rows);
+    value.put("truncated", errors.size() > rows.size());
+    return new Evidence(value, true, errors.size() > rows.size());
+  }
+
+  private static Map<String, Object> logError(Number timestamp, String message) {
+    return Map.of(
+        "timestamp",
+        timestamp,
+        "level",
+        "Error",
+        "message",
+        safeText(message, MAX_LOG_ERROR_LENGTH));
   }
 
   private Evidence logsEvidence(String channelId, boolean includeGeneral, int from, int to) {
     try {
       Map<String, Object> raw = logs.read(channelId, includeGeneral, from, to);
       List<Map<String, Object>> errors = new ArrayList<>();
-      int errorCount = 0;
-      Object events = raw.get("events");
-      if (events instanceof List<?> list) {
-        for (Object item : list) {
-          if (!(item instanceof Map<?, ?> event)) continue;
-          String level = safeText(event.get("level"), 32);
-          if (!"ERROR".equalsIgnoreCase(level) && !"FATAL".equalsIgnoreCase(level)) continue;
-          errorCount++;
-          if (errors.size() < MAX_LOG_ERRORS) {
-            errors.add(
-                Map.of(
-                    "timestamp", numberValue(event.get("timestamp")),
-                    "level", level,
-                    "message", safeText(event.get("message"), MAX_VALUE_LENGTH)));
-          }
+      StringBuilder copied = new StringBuilder();
+      Map<String, Number> times = new LinkedHashMap<>();
+      for (Object item : list(raw.get("events"))) {
+        if (!(item instanceof Map<?, ?> event)) continue;
+        String message = String.valueOf(event.get("message"));
+        // The log of a run on a Hop server is copied line by line, so an error takes many events.
+        String line = HopLogErrors.dated(message);
+        if (line != null) {
+          copied.append(line).append('\n');
+          times.putIfAbsent(line, numberValue(event.get("timestamp")));
+          continue;
+        }
+        String level = safeText(event.get("level"), 32);
+        if ("ERROR".equalsIgnoreCase(level) || "FATAL".equalsIgnoreCase(level)) {
+          errors.add(logError(numberValue(event.get("timestamp")), message));
         }
       }
+      for (HopLogErrors.LogError error :
+          HopLogErrors.of(copied.toString(), ProjectFiles.MAX_LOG_EVENTS)) {
+        errors.add(
+            logError(
+                times.entrySet().stream()
+                    .filter(line -> line.getKey().startsWith(error.prefix()))
+                    .map(Map.Entry::getValue)
+                    .findFirst()
+                    .orElse(0L),
+                error.dated()));
+      }
+      int found = errors.size();
       Map<String, Object> value = new LinkedHashMap<>();
       value.put("available", true);
       value.put("event_count", numberValue(raw.get("count")));
-      value.put("error_count", errorCount);
-      value.put("errors", errors);
-      value.put(
-          "truncated", Boolean.TRUE.equals(raw.get("truncated")) || errorCount > errors.size());
+      value.put("error_count", found);
+      value.put("errors", List.copyOf(errors.subList(0, Math.min(found, MAX_LOG_ERRORS))));
+      value.put("truncated", Boolean.TRUE.equals(raw.get("truncated")) || found > MAX_LOG_ERRORS);
       return new Evidence(value, true, Boolean.TRUE.equals(value.get("truncated")));
     } catch (Exception error) {
       return unavailable("LOGS_UNAVAILABLE");
@@ -257,6 +277,7 @@ final class HopDiagnosisService {
 
   private Evidence definitionEvidence(String path) {
     if (path == null || path.isBlank()) return unavailable("DEFINITION_PATH_UNAVAILABLE");
+    if (path.startsWith(HopExportedPaths.PACKAGE)) return unavailable("DEFINITION_NOT_IDENTIFIED");
     try {
       String xml = files.readText(path);
       Document document = HopXml.parse(xml);
@@ -391,15 +412,14 @@ final class HopDiagnosisService {
       Evidence configuration,
       Evidence previous) {
     List<Map<String, Object>> result = new ArrayList<>();
-    if (Boolean.TRUE.equals(summary.get("failed"))
-        && Boolean.TRUE.equals(logs.value().get("available"))
-        && numberValue(logs.value().get("error_count")).longValue() > 0) {
+    String error = firstError(logs);
+    if (Boolean.TRUE.equals(summary.get("failed")) && !error.isEmpty()) {
       addCause(
           result,
           "logged_error",
-          "low",
-          "Redacted ERROR/FATAL events were observed in the execution log.",
-          List.of("logs.error_count"));
+          "medium",
+          "The first error in the log, which is usually the cause: " + error,
+          List.of("logs.errors"));
     }
     if (Boolean.TRUE.equals(configuration.value().get("available"))
         && !list(configuration.value().get("unresolved_references")).isEmpty()) {
@@ -426,6 +446,18 @@ final class HopDiagnosisService {
           "The available bounded evidence is incomplete, so no stronger cause can be stated.",
           List.of("logs", "metadata"));
     }
+    if (error.isEmpty()
+        && Boolean.TRUE.equals(summary.get("failed"))
+        && "workflow".equals(summary.get("type"))
+        && Boolean.TRUE.equals(logs.value().get("available"))) {
+      addCause(
+          result,
+          "action_result",
+          "low",
+          "The log has no error. A workflow also ends as failed when its last action returns false,"
+              + " as a check that does not hold.",
+          List.of("execution.status", "logs.error_count"));
+    }
     if (result.isEmpty() && Boolean.TRUE.equals(summary.get("failed"))) {
       addCause(
           result,
@@ -437,15 +469,45 @@ final class HopDiagnosisService {
     return result;
   }
 
-  private List<Map<String, Object>> recommendations(
-      String path, Evidence logs, Evidence definition, Evidence configuration, Evidence previous) {
+  /** The first error of the log, short enough for an explanation, or an empty text. */
+  private static String firstError(Evidence logs) {
+    List<?> errors = list(logs.value().get("errors"));
+    if (errors.isEmpty() || !(errors.getFirst() instanceof Map<?, ?> first)) return "";
+    return HopLogErrors.shortened(
+        HopLogErrors.undated(String.valueOf(first.get("message"))), MAX_CAUSE_LENGTH);
+  }
+
+  private static List<Map<String, Object>> recommendations(
+      Map<String, Object> summary,
+      Evidence logs,
+      Evidence definition,
+      Evidence configuration,
+      Evidence previous) {
     List<Map<String, Object>> result = new ArrayList<>();
+    boolean failed = Boolean.TRUE.equals(summary.get("failed"));
+    boolean reasonKnown = failed && !list(logs.value().get("errors")).isEmpty();
     if (!Boolean.TRUE.equals(logs.value().get("available"))) {
       addRecommendation(
           result,
           "collect_logs",
           "Provide the execution log channel to inspect redacted execution events.",
           "hop_logs",
+          false);
+    } else if (failed) {
+      addRecommendation(
+          result,
+          "read_log",
+          "Read the log around the error: it has what each component did before it.",
+          "hop_execution_log",
+          false);
+    }
+    if ("workflow".equals(summary.get("type")) && !"running".equals(summary.get("status"))) {
+      addRecommendation(
+          result,
+          "find_failed_component",
+          "The failure can be in a definition that this workflow runs. Its children name the one"
+              + " that failed, with its path, or the action whose action_result is false.",
+          "hop_execution_children",
           false);
     }
     if (!Boolean.TRUE.equals(configuration.value().get("available"))
@@ -466,7 +528,8 @@ final class HopDiagnosisService {
           "hop_metadata_get",
           false);
     }
-    if (Boolean.TRUE.equals(previous.value().get("available"))
+    if (!reasonKnown
+        && Boolean.TRUE.equals(previous.value().get("available"))
         && numberValue(previous.value().get("returned")).longValue() > 0) {
       addRecommendation(
           result,
@@ -480,14 +543,14 @@ final class HopDiagnosisService {
           result,
           "review_evidence",
           "Review the returned facts and possible causes; no correction was applied.",
-          path.isBlank() ? "hop_execution_detail" : "hop_execution_metrics",
+          "hop_execution_detail",
           false);
     }
     return result;
   }
 
   private static void addExecutionFacts(
-      List<Map<String, Object>> facts, Map<String, Object> summary, Map<String, Object> detail) {
+      List<Map<String, Object>> facts, Map<String, Object> summary, Evidence execution) {
     addFact(facts, "execution.status", "execution", "status", safeText(summary.get("status"), 64));
     for (String field : List.of("owner_execution_id", "launched_by_id", "parent_relationship")) {
       addFact(facts, "execution." + field, "execution", field, safeText(summary.get(field), 256));
@@ -515,7 +578,7 @@ final class HopDiagnosisService {
         "execution.error_count",
         "execution",
         "error_count",
-        detail.get("errors") instanceof List<?> list ? list.size() : 0);
+        execution.value().get("error_count"));
   }
 
   private static void addEvidenceFacts(

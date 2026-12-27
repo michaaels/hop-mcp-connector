@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -17,6 +18,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
+import org.apache.hop.core.variables.Variables;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -25,6 +27,10 @@ class HopExecutionManagerTest {
   private static final HopRunRequest RUN =
       new HopRunRequest(
           Path.of("fixture.hpl"), null, null, "local", Map.of(), 10, null, false, null);
+
+  private static final HopRunRequest REMOTE_RUN =
+      new HopRunRequest(
+          Path.of("fixture.hpl"), new Variables(), null, "remote", Map.of(), 10, null, true, null);
 
   @Test
   void stoppedCallersRetainTheirCapacityUntilUninterruptibleNativeWorkersFinish() throws Exception {
@@ -179,7 +185,7 @@ class HopExecutionManagerTest {
       HopExecutionManager manager =
           new HopExecutionManager(
               (request, progress, lifecycle) -> {
-                progress.goesToServer();
+                progress.goesToServer(null);
                 lifecycle.registerWorker();
                 Thread worker =
                     new Thread(
@@ -207,6 +213,166 @@ class HopExecutionManagerTest {
       manager.close();
       assertTrue(stopped.get(), "The process ends after this, and the run would go on");
     }
+  }
+
+  @Test
+  void aCallerDoesNotWaitForAServerThatIsSilentAndTheRunGoesOnAsAnOperation() throws Exception {
+    CountDownLatch answers = new CountDownLatch(1);
+    try (HopExecutionManager manager =
+        new HopExecutionManager(
+            (request, progress, lifecycle) -> {
+              progress.goesToServer(setup());
+              progress.startedOnServer("log", "run-1");
+              progress.serverDoesNotAnswer(HopServerFailure.ofStatus(500).exception());
+              answers.await();
+              progress.serverAnswers();
+              return new HashMap<>(Map.of("ok", true));
+            },
+            Executors.newSingleThreadExecutor(),
+            100)) {
+      Map<String, Object> early = manager.execute(REMOTE_RUN);
+      assertSchemaConforms("hop_execute", early);
+      assertEquals(false, early.get("ok"));
+      assertEquals("connection lost", early.get("status"));
+      Map<?, ?> remote = (Map<?, ?>) early.get("remote");
+      assertEquals("mini", remote.get("server"));
+      assertEquals("run-1", remote.get("server_object_id"));
+      assertTrue(remote.get("problems").toString().contains("may still go on there"));
+      assertTrue(remote.get("problems").toString().contains("HTTP 500"));
+      String id = (String) early.get("operation_id");
+      Map<String, Object> running = manager.status(id);
+      assertSchemaConforms(running);
+      assertEquals("running", running.get("state"));
+      assertEquals(0, running.get("active_executions"));
+
+      answers.countDown();
+      assertEquals(Map.of("ok", true), awaitState(manager, id, "completed").get("result"));
+      assertFalse(manager.status(id).containsKey("server_silent_seconds"));
+    }
+  }
+
+  @Test
+  void aRunHandedToTheSessionIsStoppedWhenItEnds() throws Exception {
+    AtomicBoolean stopped = new AtomicBoolean();
+    HopExecutionManager manager =
+        new HopExecutionManager(
+            (request, progress, lifecycle) -> {
+              progress.goesToServer(setup());
+              progress.serverDoesNotAnswer(null);
+              try {
+                new CountDownLatch(1).await();
+              } catch (InterruptedException cancelled) {
+                stopped.set(true);
+                throw cancelled;
+              }
+              return Map.of();
+            },
+            Executors.newSingleThreadExecutor(),
+            50);
+    assertNotNull(manager.execute(REMOTE_RUN).get("operation_id"));
+    assertFalse(stopped.get());
+    manager.close();
+    assertTrue(stopped.get());
+  }
+
+  @Test
+  void whatWaitsForASilentServerLeavesItsPlaceToOtherRuns() throws Exception {
+    AtomicBoolean ends = new AtomicBoolean();
+    CountDownLatch silent = new CountDownLatch(4);
+    ExecutorService callers = Executors.newCachedThreadPool();
+    HopExecutionManager.NativeRunner runner =
+        (request, progress, lifecycle) -> {
+          if (request == RUN) return Map.of();
+          progress.goesToServer(setup());
+          progress.serverDoesNotAnswer(null);
+          silent.countDown();
+          // As the repeated stop does, this goes on though it is interrupted.
+          while (!ends.get()) {
+            progress.serverDoesNotAnswer(null);
+            LockSupport.parkNanos(1_000_000);
+            Thread.interrupted();
+          }
+          throw new InterruptedException();
+        };
+    try (HopExecutionManager manager = new HopExecutionManager(runner, callers, 50)) {
+      List<String> ids = new ArrayList<>();
+      for (int i = 0; i < 4; i++) {
+        ids.add((String) manager.start(REMOTE_RUN).get("operation_id"));
+      }
+      assertTrue(silent.await(5, TimeUnit.SECONDS));
+      assertThrows(IllegalStateException.class, () -> start(manager), "They still run");
+      Thread.sleep(60);
+      ids.forEach(manager::stop);
+      awaitState(manager, start(manager), "completed");
+      assertEquals("stopping", manager.status(ids.getFirst()).get("state"));
+      ends.set(true);
+      for (String id : ids) awaitState(manager, id, "stopped");
+      assertEquals(0, manager.status(ids.getFirst()).get("active_executions"));
+    } finally {
+      ends.set(true);
+      callers.shutdownNow();
+    }
+  }
+
+  @Test
+  void aStopIsNotAnErrorUnlessTheServerCannotDoIt() throws Exception {
+    for (boolean refused : new boolean[] {false, true}) {
+      CountDownLatch entered = new CountDownLatch(1);
+      try (HopExecutionManager manager =
+          new HopExecutionManager(
+              (request, progress, lifecycle) -> {
+                entered.countDown();
+                try {
+                  new CountDownLatch(1).await();
+                } catch (InterruptedException cancelled) {
+                  if (refused) {
+                    throw McpException.execution(HopExecutionManager.NOT_STOPPED, "It goes on");
+                  }
+                  throw cancelled;
+                }
+                return Map.of();
+              },
+              Executors.newSingleThreadExecutor())) {
+        String id = start(manager);
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        manager.stop(id);
+        Map<String, Object> status = awaitState(manager, id, refused ? "failed" : "stopped");
+        assertSchemaConforms(status);
+        assertEquals(true, status.get("stop_requested"));
+        assertEquals(refused, status.containsKey("error"), status::toString);
+      }
+    }
+  }
+
+  @Test
+  void whoClosesSecondWaitsForTheFirst() throws Exception {
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch stopping = new CountDownLatch(1);
+    AtomicBoolean stopped = new AtomicBoolean();
+    HopExecutionManager manager =
+        new HopExecutionManager(
+            (request, progress, lifecycle) -> {
+              progress.goesToServer(null);
+              entered.countDown();
+              try {
+                new CountDownLatch(1).await();
+              } catch (InterruptedException cancelled) {
+                stopping.countDown();
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(300));
+                stopped.set(true);
+                throw cancelled;
+              }
+              return Map.of();
+            },
+            Executors.newSingleThreadExecutor());
+    start(manager);
+    assertTrue(entered.await(5, TimeUnit.SECONDS));
+    Thread first = new Thread(manager::close);
+    first.start();
+    assertTrue(stopping.await(5, TimeUnit.SECONDS));
+    manager.close();
+    assertTrue(stopped.get(), "The process ends when its exit hook returns from this");
+    first.join();
   }
 
   @Test
@@ -306,11 +472,20 @@ class HopExecutionManagerTest {
     return result;
   }
 
+  private static HopRemoteSetup setup() {
+    return new HopRemoteSetup(
+        "mini", null, "on server", "audit", true, List.of(), List.of(), List.of(), List.of());
+  }
+
   private static void assertSchemaConforms(Map<String, Object> result) {
+    assertSchemaConforms("hop_execution_status", result);
+  }
+
+  private static void assertSchemaConforms(String tool, Map<String, Object> result) {
     var validation =
         new io.modelcontextprotocol.json.schema.jackson3.JacksonJsonSchemaValidatorSupplier()
             .get()
-            .validate(HopMcpServer.outputSchemaFor("hop_execution_status"), result);
+            .validate(HopMcpServer.outputSchemaFor(tool), result);
     assertTrue(validation.valid(), validation.errorMessage());
   }
 }
