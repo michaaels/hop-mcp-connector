@@ -24,7 +24,7 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | 4. Prueba automática, tres veces seguidas | local | hecho |
 | 5. Lo mismo desde una conversación con Claude, usando el MCP | local | hecho |
 | 6. Salir de Claude con `/exit` y un flujo en marcha, y comprobar que se detiene | local | hecho |
-| 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | pendiente |
+| 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | hecho |
 | 8. Revisar los resultados y corregir lo que haga falta | nube | pendiente |
 
 ### Resultados
@@ -64,6 +64,14 @@ Paso 6:
 - La página se abrió por primera vez unos 32 s antes de que el flujo parase. No quedó registrada la hora exacta de `/exit`, así que no se sabe cuánto tardó en pararse desde la salida.
 - Hop Server muestra el pipeline detenido como `Finished`, y los workflows detenidos como `Stopped`.
 
+Paso 7:
+
+- **Funcionó, con un corte más largo de lo previsto.** Se quitó el cable de red de la HP Mini. Medido desde la Fedora cada pocos segundos, el servidor dejó de responder unos 55 s, no 20.
+- El flujo no se paró: generó 220 filas en 110 s, justo las 2 por segundo que le tocan.
+- Al volver la red, `hop_execution_status` y el historial seguían dando `running`, y `hop_stop_execution` lo detuvo en el servidor en menos de 7 s.
+- El corte quedó muy cerca del minuto en que el conector da la conexión por perdida. No se probó qué pasa al superarlo.
+- `hop_execution_status` no dice que hubo un corte. Tras pararlo, el estado es `stopped`, pero trae también un error `InterruptedException` que puede confundir: fue una parada pedida.
+
 ## Encontrado al preparar la prueba
 
 1. **Al actualizar, el Marketplace de Hop deja también la versión anterior del conector.** Hay que borrar antes su carpeta, `plugins/misc/hop-mcp-connector`. Pasa igual al descomprimir el ZIP encima. En las pruebas Hop cargó la nueva, pero si después se desinstala vuelve la antigua. Falta decirlo en la guía de instalación.
@@ -85,3 +93,4 @@ Paso 6:
 - 2026-12-26 · equipo local · Paso 4 hecho: tres vueltas seguidas, 14 de 14 en cada una. MCP registrado solo para el usuario, para el paso 5.
 - 2026-12-26 · equipo local · Paso 5 hecho desde una conversación con Claude Code en la terminal. Para que aparecieran las herramientas hubo que cerrar y volver a abrir la conversación.
 - 2026-12-26 · equipo local · Paso 6 hecho: al salir con `/exit`, el flujo sin fin se detuvo en la HP Mini. Memoria del servidor, 363 MB, sin swap.
+- 2026-12-26 · equipo local · Paso 7 hecho: el flujo sobrevivió a un corte de red de unos 55 s y se detuvo después con el MCP. Memoria del servidor, 364 MB, sin swap.
