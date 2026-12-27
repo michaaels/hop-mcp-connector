@@ -19,8 +19,8 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | Paso | Dónde | Estado |
 | --- | --- | --- |
 | 1. Escribir y ensayar los guiones de `pruebas/hp-mini/` | nube | hecho |
-| 2. HP Mini: instalar Apache Hop 2.20.0, cambiar la contraseña y arrancar el servidor | local | pendiente |
-| 3. Fedora: dejar Hop con el conector 2.7.1, crear el proyecto y el entorno, y guardar la contraseña | local | pendiente |
+| 2. HP Mini: instalar Apache Hop 2.20.0, cambiar la contraseña y arrancar el servidor | local | hecho |
+| 3. Fedora: dejar Hop con el conector 2.7.1, crear el proyecto y el entorno, y guardar la contraseña | local | hecho |
 | 4. Prueba automática, tres veces seguidas | local | pendiente |
 | 5. Lo mismo desde una conversación con Claude, usando el MCP | local | pendiente |
 | 6. Salir de Claude con `/exit` y un flujo en marcha, y comprobar que se detiene | local | pendiente |
@@ -57,3 +57,5 @@ Notas de los pasos 5, 6 y 7:
 ## Registro
 
 - 2026-12-27 · nube · Guiones escritos y ensayados con Apache Hop 2.20.0 y el conector 2.7.1 instalado desde el Marketplace. Simulado también el cierre de Claude Code con un flujo en marcha. Turno para el equipo local.
+- 2026-12-26 · equipo local · Paso 2 hecho. Hop Server en marcha en la HP Mini (procesador Atom N455, 955 MB de RAM): responde 401 y el puerto solo escucha en su dirección. Arrancar tardó 50 s; memoria inicial, 276 MB. `servidor.sh clave` tardó unos 75 s en convertir la contraseña sin mostrar nada, y parecía colgado: conviene que avise de la espera.
+- 2026-12-26 · equipo local · Paso 3 hecho. Hop 2.20.0 instalado aparte en la Fedora, con un solo conector, el 2.7.1, desde el Marketplace. El Java del sistema es el 25, así que se usa un Java 21 con `HOP_JAVA_HOME`. Al crear el entorno, Hop muestra un `ERROR` porque el archivo de variables no existe todavía, pero lo crea vacío y sigue bien.
