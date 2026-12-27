@@ -22,7 +22,7 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | 2. HP Mini: instalar Apache Hop 2.20.0, cambiar la contraseña y arrancar el servidor | local | hecho |
 | 3. Fedora: dejar Hop con el conector 2.7.1, crear el proyecto y el entorno, y guardar la contraseña | local | hecho |
 | 4. Prueba automática, tres veces seguidas | local | hecho |
-| 5. Lo mismo desde una conversación con Claude, usando el MCP | local | pendiente |
+| 5. Lo mismo desde una conversación con Claude, usando el MCP | local | hecho |
 | 6. Salir de Claude con `/exit` y un flujo en marcha, y comprobar que se detiene | local | pendiente |
 | 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | pendiente |
 | 8. Revisar los resultados y corregir lo que haga falta | nube | pendiente |
@@ -47,7 +47,16 @@ Visto en las tres vueltas, sin que ninguna comprobación fallara:
 
 Notas de los pasos 5, 6 y 7:
 
-- …
+Paso 5, solo con las herramientas del MCP:
+
+- **Funcionó.** Leer las 24 ejecuciones del día y sus 3 fallos; crear un workflow con un pipeline que ordena por un campo que no existe; ejecutarlo en la HP Mini; encontrar la causa en el log; corregirlo y repetirlo bien. El historial muestra las dos ejecuciones. Cada ejecución tardó entre 1,1 y 1,5 s.
+- **El diagnóstico corta la causa.** `hop_diagnose_execution` solo devuelve la primera línea del error: «SQL query failed. Please verify…:» en un caso y «Unexpected error» en el otro. La causa está en las líneas siguientes, que solo da `hop_execution_log`. Dice qué paso falló, pero no por qué. Es lo más importante que mejorar.
+- **Sus consejos no ayudan aquí.** Propone `hop_environment_diff` o `hop_execution_metrics`; lo útil habría sido leer el log. Da `error_count: 0` en la ejecución aunque falló, y no encuentra ni la definición ni las métricas (`DEFINITION_EVIDENCE_UNAVAILABLE`), aunque el archivo está en el proyecto con el mismo nombre.
+- **Los pipelines detenidos salen como `unavailable`**, sin hora de fin: los 9 de `prueba-sinfin`. Los workflows detenidos sí salen como `stopped`. No se distingue un pipeline detenido de uno del que se perdió la pista. Las acciones terminadas también salen como `unavailable` en `hop_execution_children`.
+- **La ruta no es la del proyecto.** El historial muestra `<exported-package>!ventas_diarias.hwf`, con guion bajo, y el archivo es `ventas-diarias.hwf`. El filtro encuentra las dos formas, pero hay que deducir a qué archivo corresponde.
+- **`hop_validate` da por válido** el pipeline con el campo inexistente. Es lo que promete (solo estructura), pero podría sugerir `hop_deep_check`, que no se probó.
+- **Hubo que adivinar:** que el valor fijo de un campo de `RowGenerator` se llama `nullif`; y que «hoy» se pide calculando milisegundos a mano, con el reloj del servidor. Las claves van en minúsculas en `RowGenerator` y en mayúsculas en `SortRows`; hay que copiarlas del esquema.
+- **Respuestas largas.** Cada ejecución del historial trae unos 20 campos, varios vacíos.
 
 ## Encontrado al preparar la prueba
 
@@ -68,3 +77,4 @@ Notas de los pasos 5, 6 y 7:
 - 2026-12-26 · equipo local · Paso 2 hecho. Hop Server en marcha en la HP Mini (procesador Atom N455, 955 MB de RAM): responde 401 y el puerto solo escucha en su dirección. Arrancar tardó 50 s; memoria inicial, 276 MB. `servidor.sh clave` tardó unos 75 s en convertir la contraseña sin mostrar nada, y parecía colgado: conviene que avise de la espera.
 - 2026-12-26 · equipo local · Paso 3 hecho. Hop 2.20.0 instalado aparte en la Fedora, con un solo conector, el 2.7.1, desde el Marketplace. El Java del sistema es el 25, así que se usa un Java 21 con `HOP_JAVA_HOME`. Al crear el entorno, Hop muestra un `ERROR` porque el archivo de variables no existe todavía, pero lo crea vacío y sigue bien.
 - 2026-12-26 · equipo local · Paso 4 hecho: tres vueltas seguidas, 14 de 14 en cada una. MCP registrado solo para el usuario, para el paso 5.
+- 2026-12-26 · equipo local · Paso 5 hecho desde una conversación con Claude Code en la terminal. Para que aparecieran las herramientas hubo que cerrar y volver a abrir la conversación.
