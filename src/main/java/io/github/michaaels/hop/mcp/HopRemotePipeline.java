@@ -1,5 +1,7 @@
 package io.github.michaaels.hop.mcp;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.logging.HopLogStore;
@@ -16,6 +18,7 @@ import org.apache.hop.www.HopServerPipelineStatus;
 /** Hop's remote pipeline engine, followed by {@link HopRemoteRun}. */
 final class HopRemotePipeline extends RemotePipelineEngine implements HopRemoteRun.Engine {
   private HopServerClient client;
+  private boolean asksToStart;
   private boolean startedOnServer;
 
   /** Prepares the engine as {@link PipelineEngineFactory} does for the ones it creates. */
@@ -63,19 +66,25 @@ final class HopRemotePipeline extends RemotePipelineEngine implements HopRemoteR
       lifecycle.checkCancellation();
       startThreads();
       return HopRemoteRun.follow(
-          this::status, lastLogLineNr, logChannel, remotePipelineRunConfiguration, this, lifecycle);
+          this::status,
+          lastLogLineNr,
+          logChannel,
+          remotePipelineRunConfiguration,
+          this,
+          progress,
+          lifecycle);
     } catch (InterruptedException cancelled) {
-      // Whoever cancels also tells the server, unless the run was only just starting there.
-      Thread.interrupted();
-      if (startedOnServer) stopOnServer();
+      // Whoever cancels tells the server, unless the run was only just starting there.
+      if (startedOnServer) HopRemoteRun.stop(this::stopOnServer, progress);
       throw cancelled;
     } finally {
-      if (containerId != null && !startedOnServer) discard();
+      if (containerId != null && !startedOnServer) discard(progress);
     }
   }
 
   @Override
   public void startThreads() throws HopException {
+    asksToStart = true;
     super.startThreads();
     startedOnServer = true;
     // Hop polls with a timer that dies on the first failure and outlives a run that is stopped.
@@ -83,22 +92,34 @@ final class HopRemotePipeline extends RemotePipelineEngine implements HopRemoteR
   }
 
   @Override
-  public boolean stopOnServer() {
-    if (containerId == null) return true;
-    try {
-      client.stopPipeline(subject.getName(), containerId);
-      return true;
-    } catch (Exception unreachable) {
-      return false;
-    }
+  public boolean stopOnServer() throws Exception {
+    if (containerId != null) client.stopPipeline(subject.getName(), containerId);
+    return true;
   }
 
-  private void discard() {
+  @Override
+  public List<String> components() {
+    List<String> names = new ArrayList<>(List.of(subject.getName()));
+    subject.getTransforms().forEach(transform -> names.add(transform.getName()));
+    return names;
+  }
+
+  private void discard(HopRunProgress progress) {
+    if (asksToStart) {
+      // It can have started, when only the answer was lost.
+      HopRemoteRun.stop(this::remove, progress);
+      return;
+    }
     try {
-      client.removePipeline(subject.getName(), containerId);
+      remove();
     } catch (Exception unreachable) {
       // The server drops it on its own after a while.
     }
+  }
+
+  private boolean remove() throws Exception {
+    client.removePipeline(subject.getName(), containerId);
+    return true;
   }
 
   private HopRemoteRun.Status status(int fromLogLine) throws Exception {

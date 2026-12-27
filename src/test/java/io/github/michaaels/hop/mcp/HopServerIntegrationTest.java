@@ -9,6 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -24,6 +27,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -171,7 +176,7 @@ class HopServerIntegrationTest {
   void findsAndFixesAWorkflowThatFailsOnTheServer() throws Exception {
     String sha256 = query("child.hpl", "SELEC 7 AS TOTAL");
     service.mutateDefinition(
-        "parent.hwf",
+        "daily-load.hwf",
         null,
         List.of(
             component("SPECIAL", "Start", Map.of()),
@@ -182,19 +187,43 @@ class HopServerIntegrationTest {
             Map.of("operation", "add_hop", "from", "Start", "to", "Load", "unconditional", true)),
         null,
         true);
-    Map<String, Object> failed = service.execute("parent.hwf", "remote", Map.of(), 60);
+    Map<String, Object> failed = service.execute("daily-load.hwf", "remote", Map.of(), 60);
     assertEquals(false, failed.get("ok"));
     String local = channel(service.execute("child.hpl", "on server", Map.of(), 60));
     assertTrue(logOf(local).contains("level=Error, message=Read - "), "It says why it failed");
     String execution = (String) ((Map<?, ?>) failed.get("remote")).get("audit_execution_id");
     Map<?, ?> audited =
         (Map<?, ?>) service.executionDetail("remote audit", execution).get("execution");
-    assertEquals("parent", audited.get("name"));
+    assertEquals("daily-load", audited.get("name"));
+    assertEquals("daily-load.hwf", audited.get("path"), "On the server it is daily_load.hwf");
+    Map<Object, Map<?, ?>> children = new LinkedHashMap<>();
+    ((List<?>) service.executionChildren("remote audit", execution, 5, 20).get("children"))
+        .forEach(child -> children.put(((Map<?, ?>) child).get("name"), (Map<?, ?>) child));
+    assertEquals("finished", children.get("Start").get("status"));
+    assertEquals(true, children.get("Start").get("action_result"));
+    assertEquals("failed", children.get("Load").get("status"));
+    assertEquals(false, children.get("Load").get("action_result"));
+    assertNotEquals(0L, children.get("Load").get("end_epoch_ms"));
+    assertEquals("child.hpl", children.get("child").get("path"));
+    assertEquals("failed", children.get("Read").get("status"));
     Map<String, Object> diagnosis =
         service.diagnoseExecution("remote audit", execution, null, false, -1, 0, 5);
     Map<?, ?> evidence = (Map<?, ?>) diagnosis.get("evidence");
-    assertTrue(((Map<?, ?>) evidence.get("logs")).get("errors").toString().contains("Read.0"));
+    String errors = ((Map<?, ?>) evidence.get("logs")).get("errors").toString();
+    assertTrue(errors.contains("Read.0"), errors);
+    assertTrue(errors.contains("Syntax error in SQL statement"), "The reason: " + errors);
+    assertEquals(1, ((Map<?, ?>) evidence.get("execution")).get("error_count"));
     assertEquals(true, ((Map<?, ?>) evidence.get("metadata")).get("available"));
+    assertTrue(diagnosis.get("possible_causes").toString().contains("Syntax error"));
+    String next = diagnosis.get("recommendations").toString();
+    assertTrue(next.contains("hop_execution_log") && next.contains("hop_execution_children"), next);
+    // With the channel of the run here, where its log was copied line by line
+    Map<?, ?> copied =
+        (Map<?, ?>)
+            service
+                .diagnoseExecution("remote audit", execution, channel(failed), false, -1, 0, 5)
+                .get("evidence");
+    assertTrue(copied.get("logs").toString().contains("Syntax error in SQL"), copied::toString);
 
     service.mutateDefinition(
         "child.hpl",
@@ -209,7 +238,7 @@ class HopServerIntegrationTest {
                 Map.of("SQL", "SELECT 7 AS TOTAL"))),
         sha256,
         true);
-    Map<String, Object> fixed = service.execute("parent.hwf", "remote", Map.of(), 60);
+    Map<String, Object> fixed = service.execute("daily-load.hwf", "remote", Map.of(), 60);
     assertEquals(true, fixed.get("ok"), fixed::toString);
     assertTrue(logOf(channel(failed)).contains("Read.0 - ERROR"));
     assertFalse(logOf(channel(fixed)).contains("ERROR"), "Each run has a log of its own");
@@ -259,6 +288,54 @@ class HopServerIntegrationTest {
     }
   }
 
+  /** As when the window of its terminal is closed. Windows does not tell a process that it ends. */
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void leavesNothingRunningOnTheServerWhenASignalEndsTheProcess() throws Exception {
+    endless("endless.hpl");
+    ProcessBuilder command =
+        new ProcessBuilder(
+            Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            "-cp",
+            System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+            HopMcpProcess.class.getName(),
+            "--root",
+            project.toString(),
+            "--allow-execution",
+            "--allow-remote-execution");
+    command.environment().put(HopMcpProcess.PASSWORD, HopServerFixture.PASSWORD);
+    Path log = project.resolve("mcp.log");
+    Process process = command.redirectError(log.toFile()).start();
+    try (PrintWriter requests = new PrintWriter(process.outputWriter(), true);
+        BufferedReader answers = process.inputReader()) {
+      requests.println(
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{"
+              + "\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},"
+              + "\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}");
+      assertNotNull(answers.readLine(), () -> read(log));
+      requests.println("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+      requests.println(
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{"
+              + "\"name\":\"hop_start_execution\",\"arguments\":{"
+              + "\"path\":\"endless.hpl\",\"run_configuration\":\"remote\"}}}");
+      await(() -> server.running() == 1);
+      process.destroy();
+      assertTrue(process.waitFor(20, TimeUnit.SECONDS), "It ends once the server was told");
+      // The run ends a moment after the server accepts the stop.
+      await(() -> server.running() == 0);
+    } finally {
+      process.destroyForcibly();
+    }
+  }
+
+  private static String read(Path file) {
+    try {
+      return Files.readString(file);
+    } catch (IOException unreadable) {
+      return unreadable.toString();
+    }
+  }
+
   @Test
   void leavesNothingRunningWhenTheSessionEndsWhileARunStarts() throws Exception {
     endless("endless.hpl");
@@ -272,6 +349,95 @@ class HopServerIntegrationTest {
       Thread.sleep(100);
       assertEquals(0, server.running(), "Run " + i + " started after it was stopped");
       service = service(ALL);
+    }
+  }
+
+  @Test
+  void saysWhyAPipelineCouldNotStartOnTheServer() throws Exception {
+    metadata(
+        "rdbms",
+        "off",
+        Map.of(
+            "rdbms",
+            Map.of(
+                "H2",
+                Map.of(
+                    "hostname", "127.0.0.1", "port", "1", "databaseName", "x", "username", "sa"))));
+    service.mutateDefinition(
+        "off.hpl",
+        null,
+        List.of(
+            component("TableInput", "Read", Map.of("CONNECTIONNAME", "off", "SQL", "SELECT 1"))),
+        null,
+        true);
+    McpException rejected =
+        assertThrows(McpException.class, () -> service.execute("off.hpl", "remote", Map.of(), 60));
+    assertEquals("REMOTE_RUN_REJECTED", rejected.code());
+    String told = (String) service.errorPayload(rejected).get("message");
+    assertTrue(told.contains("Read.0: An error occurred while connecting"), told);
+    assertTrue(told.contains("Connection refused"), told);
+    assertTrue(told.contains("From the server: Nothing accepts connections"), told);
+    assertFalse(told.contains("\tat "), told);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"endless.hpl", "endless.hwf"})
+  void aStopReachesTheServerAfterACutOfTheNetwork(String path) throws Exception {
+    endless("endless.hpl");
+    endlessWorkflow("endless.hwf");
+    try (CuttableNetwork network = new CuttableNetwork(server.port)) {
+      metadata(
+          "server", "far", HopServerFixture.serverMetadata(network.port, "${SERVER_PASSWORD}"));
+      metadata("pipeline-run-configuration", "far", remote("far"));
+      metadata("workflow-run-configuration", "far", remote("far"));
+      String id = (String) service.startExecution(path, "far", Map.of(), 60).get("operation_id");
+      awaitFollowed(id);
+
+      network.cut();
+      service.stopExecution(id);
+      await(() -> service.executionStatus(id).containsKey("server_silent_seconds"));
+      assertEquals("stopping", service.executionStatus(id).get("state"));
+      assertEquals(1, server.running(), "Nobody could tell it");
+
+      network.restore();
+      await(() -> "stopped".equals(service.executionStatus(id).get("state")));
+      await(() -> server.running() == 0);
+      assertFalse(service.executionStatus(id).containsKey("error"));
+    }
+  }
+
+  /** Waits until a run goes on and its log comes from the server, after it was started there. */
+  private void awaitFollowed(String id) throws InterruptedException {
+    await(() -> server.running() == 1);
+    await(
+        () -> {
+          String channel = channel(service.executionStatus(id));
+          String log = channel == null ? "" : logOf(channel);
+          return log.contains("Execution started for pipeline")
+              || log.contains("Start of workflow execution");
+        });
+  }
+
+  @Test
+  void followsARunAfterACutOfTheNetwork() throws Exception {
+    endless("endless.hpl");
+    try (CuttableNetwork network = new CuttableNetwork(server.port)) {
+      metadata(
+          "server", "far", HopServerFixture.serverMetadata(network.port, "${SERVER_PASSWORD}"));
+      metadata("pipeline-run-configuration", "far", remote("far"));
+      String id =
+          (String) service.startExecution("endless.hpl", "far", Map.of(), 60).get("operation_id");
+      awaitFollowed(id);
+      network.cut();
+      await(() -> service.executionStatus(id).containsKey("server_silent_seconds"));
+      assertEquals("running", service.executionStatus(id).get("state"));
+      network.restore();
+      await(() -> !service.executionStatus(id).containsKey("server_silent_seconds"));
+      assertEquals("running", service.executionStatus(id).get("state"));
+      assertTrue(
+          logOf(channel(service.executionStatus(id))).contains("The Hop server answers again"));
+      service.stopExecution(id);
+      await(() -> server.running() == 0);
     }
   }
 

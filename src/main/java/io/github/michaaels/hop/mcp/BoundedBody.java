@@ -14,6 +14,13 @@ import java.util.concurrent.Flow;
  * of an asynchronous request covers the body too.
  */
 final class BoundedBody implements HttpResponse.BodySubscriber<byte[]> {
+  /** The answer came, but it is longer than its limit. */
+  static final class TooLargeException extends IOException {
+    private TooLargeException(String message) {
+      super(message);
+    }
+  }
+
   private final int maxBytes;
   private final String tooLarge;
   private final CompletableFuture<byte[]> body = new CompletableFuture<>();
@@ -41,7 +48,7 @@ final class BoundedBody implements HttpResponse.BodySubscriber<byte[]> {
     for (var buffer : buffers) {
       if (buffer.remaining() > maxBytes - bytes.size()) {
         subscription.cancel();
-        body.completeExceptionally(new IOException(tooLarge));
+        body.completeExceptionally(new TooLargeException(tooLarge));
         return;
       }
       byte[] chunk = new byte[buffer.remaining()];

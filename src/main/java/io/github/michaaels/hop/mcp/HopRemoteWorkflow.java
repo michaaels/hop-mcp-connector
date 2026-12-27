@@ -1,5 +1,7 @@
 package io.github.michaaels.hop.mcp;
 
+import java.util.ArrayList;
+import java.util.List;
 import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.logging.LogChannel;
 import org.apache.hop.core.logging.LogLevel;
@@ -52,8 +54,7 @@ final class HopRemoteWorkflow extends RemoteWorkflowEngine implements HopRemoteR
     startExecution();
     if (cancelled != null) {
       // Whoever cancels also tells the server, unless the run was only just starting there.
-      Thread.interrupted();
-      stopOnServer();
+      HopRemoteRun.stop(this::stopOnServer, progress);
       throw cancelled;
     }
     // Hop only logs why it could not start the workflow.
@@ -71,7 +72,8 @@ final class HopRemoteWorkflow extends RemoteWorkflowEngine implements HopRemoteR
       progress.startedOnServer(getLogChannelId(), containerId);
     } catch (HopException failure) {
       submitFailure = failure;
-      if (containerId != null) discard();
+      // It can have started, when only the answer was lost.
+      if (containerId != null) HopRemoteRun.stop(this::remove, progress);
       throw failure;
     }
   }
@@ -86,6 +88,7 @@ final class HopRemoteWorkflow extends RemoteWorkflowEngine implements HopRemoteR
               logChannel,
               remoteWorkflowRunConfiguration,
               this,
+              progress,
               lifecycle);
       result.setNrErrors(Math.max(0, outcome.errors()));
       result.setResult(outcome.ok());
@@ -95,21 +98,20 @@ final class HopRemoteWorkflow extends RemoteWorkflowEngine implements HopRemoteR
   }
 
   @Override
-  public boolean stopOnServer() {
-    if (containerId == null) return true;
-    try {
-      return client.stopWorkflow(workflowMeta.getName(), containerId);
-    } catch (Exception unreachable) {
-      return false;
-    }
+  public boolean stopOnServer() throws Exception {
+    return containerId == null || client.stopWorkflow(workflowMeta.getName(), containerId);
   }
 
-  private void discard() {
-    try {
-      client.removeWorkflow(workflowMeta.getName(), containerId);
-    } catch (Exception unreachable) {
-      // The server drops it on its own after a while.
-    }
+  @Override
+  public List<String> components() {
+    List<String> names = new ArrayList<>(List.of(workflowMeta.getName()));
+    workflowMeta.getActions().forEach(action -> names.add(action.getName()));
+    return names;
+  }
+
+  private boolean remove() throws Exception {
+    client.removeWorkflow(workflowMeta.getName(), containerId);
+    return true;
   }
 
   private HopRemoteRun.Status status(int fromLogLine) throws Exception {

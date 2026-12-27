@@ -2,6 +2,7 @@ package io.github.michaaels.hop.mcp;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -17,11 +18,22 @@ import org.apache.hop.execution.IExecutionInfoLocation;
  * server but not its launcher on the client, so Hop's own list without children leaves it out.
  */
 final class HopTopLevelRuns {
+  private static final int MAX_RECENT_STATES = 32;
+  private static final int MAX_LOG_OF_A_RECENT_STATE = 64 * 1024;
+
   private final IExecutionInfoLocation location;
   private final Set<String> ids = new LinkedHashSet<>();
   private final Set<String> knownChildren = new HashSet<>();
   private final Set<String> knownParents = new HashSet<>();
   private final Map<String, Boolean> parentsBeyondTheListing = new HashMap<>();
+  // A run follows what it started in the listing, and its state was read for that.
+  private final Map<String, ExecutionState> recentStates =
+      new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, ExecutionState> eldest) {
+          return size() > MAX_RECENT_STATES;
+        }
+      };
   private final boolean listingCut;
   private Set<String> parentless;
   private int childReads;
@@ -65,7 +77,16 @@ final class HopTopLevelRuns {
       if (!isRecorded(parent)) continue;
       childReads++;
       // Its siblings are in the parent's state: one read instead of one for each of them.
-      if (knownParents.add(parent)) learnChildren(location.getExecutionState(parent, false));
+      if (knownParents.add(parent)) {
+        ExecutionState state = location.getExecutionState(parent, false);
+        learnChildren(state);
+        // A server sends the log along, which can be too long to keep.
+        if (state != null
+            && (state.getLoggingText() == null
+                || state.getLoggingText().length() <= MAX_LOG_OF_A_RECENT_STATE)) {
+          recentStates.put(parent, state);
+        }
+      }
       return null;
     }
     ExecutionType type = execution.getExecutionType();
@@ -74,7 +95,16 @@ final class HopTopLevelRuns {
     return null;
   }
 
-  void learnChildren(ExecutionState state) {
+  /** The state of a run, which may have been read for the ones that it started. */
+  ExecutionState state(String id) throws Exception {
+    ExecutionState recent = recentStates.remove(id);
+    if (recent != null) return recent;
+    ExecutionState state = location.getExecutionState(id, false);
+    learnChildren(state);
+    return state;
+  }
+
+  private void learnChildren(ExecutionState state) {
     if (state != null && state.getChildIds() != null) knownChildren.addAll(state.getChildIds());
   }
 

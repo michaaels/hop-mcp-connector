@@ -1,6 +1,6 @@
 # Conectar un agente a Hop Web
 
-Versión **2.7.1**, para Apache Hop **2.20.x** y Java **21**.
+Versión **2.7.2**, para Apache Hop **2.20.x** y Java **21**.
 
 En la ventana de Hop Web que quieres usar, abre el icono MCP, pulsa **Connect Agent** y pasa el enlace copiado al agente. El MCP convierte ese enlace en la conexión con esa ventana y opera sobre el proyecto del servidor. La URL habitual del navegador lleva a la instrucción para copiar el enlace.
 
@@ -44,7 +44,7 @@ Si el certificado HTTPS del servidor no es de confianza, configurar una vez `--r
 
 ## En Hop Web
 
-1. Instalar la versión 2.7.1 del plugin con Tomcat detenido y volver a arrancarlo. Actualizar a la misma versión el plugin que usa el perfil remoto del agente.
+1. Instalar la versión 2.7.2 del plugin con Tomcat detenido y volver a arrancarlo. Actualizar a la misma versión el plugin que usa el perfil remoto del agente.
 2. Abrir Hop Web y seleccionar el proyecto.
 3. Activar **MCP Connect** y escoger **Live Sync** o **Result Only**.
 4. Abrir el panel desde el icono gris y pulsar **Connect Agent**. Pegar en el agente el enlace copiado, que vence a los dos minutos y admite un solo uso.

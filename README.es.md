@@ -75,10 +75,11 @@ las propiedades que exponen y los permisos habilitados.
 Necesitas **Apache Hop 2.20.x**, **Java 21** y un cliente compatible con MCP.
 
 1. Descarga el ZIP del plugin desde [Releases](https://github.com/michaaels/hop-mcp-connector/releases/latest)
-   o genera `target/hop-mcp-connector-2.7.1.zip` con `mvn -B clean verify`.
+   o genera `target/hop-mcp-connector-2.7.2.zip` con `mvn -B clean verify`.
 2. Cierra Hop y el proceso MCP. En Web, detén Tomcat antes de sustituir
-   el plugin. Extrae el ZIP en la raíz de la instalación de Hop:
-   quedará en `plugins/misc/hop-mcp-connector/`.
+   el plugin. Si ya lo tenías, borra la carpeta `plugins/misc/hop-mcp-connector/`;
+   si no, quedaría también la versión anterior. Extrae el ZIP en la raíz de la
+   instalación de Hop, que crea esa carpeta.
 3. Reinicia Hop y registra el comando en tu cliente MCP.
 
 Para consultar un proyecto local:

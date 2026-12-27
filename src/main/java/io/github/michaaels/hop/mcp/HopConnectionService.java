@@ -259,12 +259,14 @@ final class HopConnectionService {
   }
 
   private Check checkServer(HopServerMeta server, int timeoutSeconds) throws Exception {
-    new HopServerClient(server, variables).requireListener(margin(timeoutSeconds));
+    HopServerClient client = new HopServerClient(server, variables);
+    client.requireListener(margin(timeoutSeconds));
     HopServerStatus status;
     try {
       status = new RemoteHopServer(server).requestServerStatus(variables);
     } catch (Exception failure) {
-      if (HopServerFailure.of(failure) != null) throw failure;
+      HopServerFailure known = client.explained(HopServerFailure.of(failure));
+      if (known != null) return Check.failed(known.message(), known.hint());
       HopServerFailure other = HopServerFailure.ofStatus(404);
       return Check.failed(other.message(), other.hint());
     }
@@ -307,14 +309,18 @@ final class HopConnectionService {
   private Check checkRemote(
       RemoteExecutionInfoLocation remote, HopServerMeta server, int timeoutSeconds)
       throws Exception {
-    new HopServerClient(server, variables).requireListener(margin(timeoutSeconds));
+    HopServerClient client = new HopServerClient(server, variables);
+    client.requireListener(margin(timeoutSeconds));
     try {
       return checkReadable(remote);
     } catch (Exception failure) {
-      HopServerFailure known = HopServerFailure.of(failure);
-      if (known == null || !"HOP_SERVER_ERROR".equals(known.code())) throw failure;
+      HopServerFailure known = client.explained(HopServerFailure.of(failure));
+      if (known == null) throw failure;
+      if (!"HOP_SERVER_ERROR".equals(known.code())) {
+        return Check.failed(known.message(), known.hint());
+      }
       String location = variables.resolve(remote.getLocationName());
-      return new HopServerClient(server, variables).readMetadata(AUDIT, location) == null
+      return client.readMetadata(AUDIT, location) == null
           ? Check.failed(
               "The Hop server does not have the audit location '" + bounded(location) + "'.",
               "Create it there with hop_mutate_metadata and its server parameter, or copy its file"
