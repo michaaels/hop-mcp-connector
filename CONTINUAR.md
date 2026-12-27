@@ -2,7 +2,7 @@
 
 Punto de encuentro entre dos sesiones de Claude: la de la **nube** y la del **equipo local**. Quien empieza lee este archivo; quien termina un paso lo actualiza.
 
-**Turno: nube.** Actualizado el 2026-12-27 por el equipo local.
+**Turno: nube.** Actualizado el 2026-12-27 por la nube. La 2.7.2 está preparada y probada; falta publicarla.
 
 ## Reglas
 
@@ -25,7 +25,9 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | 5. Lo mismo desde una conversación con Claude, usando el MCP | local | hecho |
 | 6. Salir de Claude con `/exit` y un flujo en marcha, y comprobar que se detiene | local | hecho |
 | 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | hecho |
-| 8. Revisar los resultados y corregir lo que haga falta | nube | pendiente |
+| 8. Revisar los resultados y corregir lo que haga falta | nube | hecho: versión 2.7.2 |
+| 9. Publicar la 2.7.2 | nube | pendiente |
+| 10. Actualizar el conector en los equipos y repetir el paso 4, que ahora son 16 comprobaciones | local | pendiente |
 
 ### Resultados
 
@@ -36,6 +38,7 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | HP Mini, 1 | 14 de 14 | 42 s | 324 MB | nada |
 | HP Mini, 2 | 14 de 14 | 30 s | 336 MB | nada |
 | HP Mini, 3 | 14 de 14 | 36 s | 339 MB | nada |
+| 2.7.2 en la nube, servidor lento | 16 de 16 | 46 s | — | nada |
 
 Visto en las tres vueltas, sin que ninguna comprobación fallara:
 
@@ -72,17 +75,32 @@ Paso 7:
 - El corte quedó muy cerca del minuto en que el conector da la conexión por perdida. No se probó qué pasa al superarlo.
 - `hop_execution_status` no dice que hubo un corte. Tras pararlo, el estado es `stopped`, pero trae también un error `InterruptedException` que puede confundir: fue una parada pedida.
 
-## Encontrado al preparar la prueba
+## Qué se corrigió en la 2.7.2
 
-1. **Al actualizar, el Marketplace de Hop deja también la versión anterior del conector.** Hay que borrar antes su carpeta, `plugins/misc/hop-mcp-connector`. Pasa igual al descomprimir el ZIP encima. En las pruebas Hop cargó la nueva, pero si después se desinstala vuelve la antigua. Falta decirlo en la guía de instalación.
-2. **La contraseña de un Hop Server no puede llevar `ñ` ni tildes.** El cliente de Hop la envía en UTF-8 y su servidor la lee en Latin-1, así que responde que es incorrecta. Falta que el conector lo explique cuando ocurra.
-3. **La guía propone arrancar el servidor con `0.0.0.0`**, que lo abre en todas las redes del equipo. Es mejor indicar solo su dirección en la red local, como hace `servidor.sh`. Falta cambiarlo en `docs/remote-hop-server.md`.
-4. **Si el MCP se cierra de golpe, el flujo sigue en marcha en el servidor.** Pasa cuando el proceso de Java recibe directamente la orden de terminar, por ejemplo al cerrar la ventana de la terminal; en la simulación de la nube ocurrió siempre. Al salir de Claude Code de forma normal no pasa: se detuvo en 8 de 8. Falta corregirlo en el conector. Mientras tanto, hay que salir con `/exit`.
+| Lo que se vio | Qué hace ahora |
+| --- | --- |
+| Al cerrar la ventana de la terminal, el flujo seguía en el servidor | Se detiene. En la nube, 12 de 12 veces |
+| No se había probado un corte de más de un minuto | Con la 2.7.1 el conector se rendía y el flujo quedaba suelto: ni parar ni cerrar la sesión lo detenían. Ahora lo sigue, repite la orden de parar hasta que llega y dice en `server_silent_seconds` cuánto lleva el servidor en silencio |
+| El diagnóstico cortaba la causa | Da cada error con su motivo, sin el volcado de Java, y recomienda leer el log y ver qué acción falló |
+| El diagnóstico tardaba cada vez más | Hacía una consulta por cada auditoría guardada. Ahora dedica como mucho unos 3 segundos a las ejecuciones anteriores |
+| `error_count: 0`, y no encontraba la definición | Cuenta los errores del log y encuentra el archivo del proyecto |
+| Una conexión a una base de datos que falla se rechazaba sin decir por qué | Dice qué componente falló, el motivo y qué revisar |
+| La ruta era `<exported-package>!ventas_diarias.hwf` | Es la del proyecto, `ventas-diarias.hwf`, salvo que haya dos posibles |
+| Pipelines detenidos como `unavailable` | No llegaron a arrancar: Hop los apunta al prepararlos y no guarda su estado. El detalle de la ejecución ya lo explica |
+| Acciones terminadas como `unavailable` | Muestran su estado y lo que devolvieron, en `action_result` |
+| `InterruptedException` tras una parada pedida | Ya no aparece como error |
+| La contraseña con `ñ` o tildes | El conector lo explica cuando el servidor la rechaza |
+| Un error en el registro del servidor al crear la auditoría | Ya no lo provoca |
+| La guía proponía `0.0.0.0`, y no decía que al actualizar queda la versión anterior | Corregidas la guía y las instrucciones de instalación |
+
+Sin cambios: `nullif` sí aparece en el esquema del componente como «Value», y Hop sigue llamando `Finished` a un pipeline detenido.
+
+Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno si usa la hora de la red; se activa con `sudo timedatectl set-ntp true`.
 
 ## Después
 
-- Corregir los cuatro puntos de arriba en el conector y su documentación, empezando por el último.
-- Avisar a Apache Hop de los dos primeros, y de que su servidor olvida la orden de parar un workflow que acaba de arrancar. El conector ya evita esto último.
+- Avisar a Apache Hop, si se decide: el Marketplace deja la versión anterior al actualizar; el servidor no entiende contraseñas con `ñ`; olvida la orden de parar un workflow que acaba de arrancar; y `Workflow.getStatusDescription` falla cuando aún no hay resultado.
+- Para una versión con cambios de formato: respuestas más cortas en el historial, y poder pedir «hoy» sin calcular milisegundos.
 - Esperar la revisión de [apache/hop#10274](https://github.com/apache/hop/pull/10274) y [apache/hop#10276](https://github.com/apache/hop/pull/10276), y la respuesta a la propuesta para ejecutar flujos, [apache/hop#10277](https://github.com/apache/hop/issues/10277).
 
 ## Registro
@@ -95,3 +113,4 @@ Paso 7:
 - 2026-12-26 · equipo local · Paso 6 hecho: al salir con `/exit`, el flujo sin fin se detuvo en la HP Mini. Memoria del servidor, 363 MB, sin swap.
 - 2026-12-26 · equipo local · Paso 7 hecho: el flujo sobrevivió a un corte de red de unos 55 s y se detuvo después con el MCP. Memoria del servidor, 364 MB, sin swap.
 - 2026-12-27 · equipo local · Servidor de la HP Mini detenido con `servidor.sh para`; Hop queda instalado en los dos equipos. Pasos 2 a 7 hechos. Turno para la nube: paso 8.
+- 2026-12-27 · nube · Paso 8 hecho. Reproducido aquí todo lo anotado, con servidores reales, y corregido en la 2.7.2. 345 pruebas automáticas sin fallos, instalación comprobada en un Hop limpio y la prueba de la HP Mini, 16 de 16 con un servidor lento.
