@@ -75,7 +75,7 @@ they expose, and the permissions you enable.
 You need **Apache Hop 2.20.x**, **Java 21**, and an MCP-compatible client.
 
 1. Download the plugin ZIP from [Releases](https://github.com/michaaels/hop-mcp-connector/releases/latest)
-   or build `target/hop-mcp-connector-2.7.0.zip` with `mvn -B clean verify`.
+   or build `target/hop-mcp-connector-2.7.1.zip` with `mvn -B clean verify`.
 2. Close Hop and the MCP process. For Web, stop Tomcat before replacing
    the plugin. Extract the ZIP into your Hop installation root:
    it will create `plugins/misc/hop-mcp-connector/`.

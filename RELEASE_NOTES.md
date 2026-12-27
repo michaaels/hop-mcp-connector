@@ -1,40 +1,30 @@
-# MCP Connector for Apache Hop 2.7.0
+# MCP Connector for Apache Hop 2.7.1
 
 Apache Hop 2.20.x · Java 21 · MCP Java SDK 2.2.1 · MCP protocol 2025-11-25
 
-## Run flows on a Hop Server
+## Runs on a Hop Server stop when the session ends
 
-Set up a Hop Server on another machine from your MCP client, run pipelines and workflows there, and read its audit and its log to find and fix failures. The server needs a regular Hop 2.20 installation, without this plugin.
+Update if you run flows on a Hop Server. The guide says that a run stops when the MCP session closes, but in 2.7.0 it could go on there:
 
-- **Configure** Hop servers, run configurations, audit locations and data profiles. Every change has a preview and can be undone during the session.
-- **Run** with a Remote run configuration. The result links to the audit record on the server. Timeouts and stops reach the server, and a short network cut does not lose the run.
-- **Read** the stored log, the action or transform that failed, and the sample rows that the audit keeps.
-- **Test** the server and each audit location. A failed test says what to change.
+- A run started with `hop_execute` went on every time in our tests.
+- A run started with `hop_start_execution` went on some of the times.
 
-See the [remote Hop Server guide](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.0/docs/remote-hop-server.md), in Spanish.
+A session that ends now waits until the server was told to stop its runs, at most 10 seconds. The stop of a workflow is also more reliable with `hop_stop_execution` and after a time limit.
 
-## Create and correct database connections
+**Check your Hop Server after updating.** If a session ended during a run with 2.7.0, that run may still be going. The status page of the server lists it, and you can stop it there.
 
-Create, change and test database connections. Passwords are accepted only as Hop variables. A failed test explains common problems, such as a wrong port, a missing driver or a rejected user.
+## The Marketplace finds the connector
 
-## New permissions
+A search in Hop's Marketplace found nothing, even after adding the repository of the connector. Import its definition, also if you had added it before:
 
-Both are off by default, so current configurations keep working as they do now.
-
-- `--allow-metadata-mutation` allows changes to servers, run configurations, audit locations, data profiles and database connections. A client can point them at any host, so enable it only for clients you trust with the credentials of the project.
-- `--allow-remote-execution` allows the use of the Hop servers of the project, together with `--allow-execution` to run there or `--allow-metadata-mutation` to set up their audit. For each run, Hop sends the server the metadata of the project and all variables with their values, passwords included. Use only servers you trust.
-
-## Also fixed
-
-- **`hop_logs` says why a run failed.** For one execution it now includes the lines of its transforms and actions, and it starts at the end of the log.
-- **`hop_data_profile` reads audits kept in a folder or on a Hop server.** Only the caching locations worked before.
-- **`hop_environment_diff` compares definitions that use different metadata objects.** It failed before.
-- **The README gives the right command for Linux:** `hop`, not `hop.sh`.
+```bash
+hop marketplace repo import https://raw.githubusercontent.com/michaaels/hop-mcp-connector/main/marketplace/hop-marketplace-repo.yaml
+```
 
 ## Install or upgrade
 
-Close Hop and the MCP process, or stop Tomcat for Hop Web. Replace the previous plugin with `hop-mcp-connector-2.7.0.zip` extracted at the Hop installation root. For Web, update the server plugin and the plugin used by the agent's `--remote-ui` profile together. Restart Hop or Tomcat, then reconnect the agent with a new link copied from the intended window.
+Close Hop and the MCP process, or stop Tomcat for Hop Web. Replace the previous plugin with `hop-mcp-connector-2.7.1.zip` extracted at the Hop installation root. For Web, update the server plugin and the plugin used by the agent's `--remote-ui` profile together. Restart Hop or Tomcat, then reconnect the agent with a new link copied from the intended window.
 
-[Quick start](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.0/README.md) · [Español](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.0/README.es.md) · [Security policy](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.0/SECURITY.md) · [Web connection guide](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.0/docs/remote-hop-web.md) · [Previous release 2.6.1](https://github.com/michaaels/hop-mcp-connector/releases/tag/v2.6.1)
+[Quick start](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.1/README.md) · [Español](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.1/README.es.md) · [Security policy](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.1/SECURITY.md) · [Web connection guide](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.1/docs/remote-hop-web.md) · [Remote Hop Server guide](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.1/docs/remote-hop-server.md) · [Previous release 2.7.0](https://github.com/michaaels/hop-mcp-connector/releases/tag/v2.7.0)
 
 The release includes the plugin ZIP, CycloneDX SBOMs in JSON and XML, SHA-256 checksums, and GitHub attestations for the ZIP and its SBOM.
