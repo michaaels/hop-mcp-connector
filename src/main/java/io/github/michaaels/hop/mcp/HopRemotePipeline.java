@@ -88,9 +88,6 @@ final class HopRemotePipeline extends RemotePipelineEngine implements HopRemoteR
     try {
       client.stopPipeline(subject.getName(), containerId);
       return true;
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
-      return false;
     } catch (Exception unreachable) {
       return false;
     }
@@ -99,8 +96,6 @@ final class HopRemotePipeline extends RemotePipelineEngine implements HopRemoteR
   private void discard() {
     try {
       client.removePipeline(subject.getName(), containerId);
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
     } catch (Exception unreachable) {
       // The server drops it on its own after a while.
     }

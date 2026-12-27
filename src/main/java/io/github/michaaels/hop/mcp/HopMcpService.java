@@ -594,7 +594,7 @@ final class HopMcpService implements AutoCloseable {
       throws Exception {
     requireExecution();
     Map<String, Object> result =
-        HopNative.execute(run(path, runConfiguration, parameters, timeoutSeconds, logLevel));
+        executionManager.execute(run(path, runConfiguration, parameters, timeoutSeconds, logLevel));
     result.put("path", path);
     return result;
   }

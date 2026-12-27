@@ -174,15 +174,6 @@ final class HopNative {
         issues);
   }
 
-  static Map<String, Object> execute(HopRunRequest request) throws Exception {
-    HopExecutionLifecycle lifecycle = new HopExecutionLifecycle(() -> {});
-    try {
-      return execute(request, new HopRunProgress(), lifecycle);
-    } finally {
-      lifecycle.callerFinished();
-    }
-  }
-
   static Map<String, Object> execute(
       HopRunRequest request, HopRunProgress progress, HopExecutionLifecycle lifecycle)
       throws Exception {

@@ -90,6 +90,7 @@ Released-version rows record their original targets; the current development tar
 | 2.6.0 | 2.20.x only; compile baseline 2.20.0 | 21 | 2.2.0 | 2025-11-25 |
 | 2.6.1 | 2.20.x only; compile baseline 2.20.0 | 21 | 2.2.1 | 2025-11-25 |
 | 2.7.0 | 2.20.x only; compile baseline 2.20.0 | 21 | 2.2.1 | 2025-11-25 |
+| 2.7.1 | 2.20.x only; compile baseline 2.20.0 | 21 | 2.2.1 | 2025-11-25 |
 
 The connector uses the SDK interfaces for protocol revision `2025-11-25`. The SDK provides a separate API for revision `2026-07-28`. Current development targets Apache Hop 2.20.0 with Java 21. CI is configured to verify the Hop 2.20.0 archive checksum, install the Marketplace ZIP into a clean distribution, and exercise native STDIO acceptance. Installation through the published Hop Marketplace catalog requires post-release verification.
 
@@ -123,7 +124,7 @@ See [CHANGELOG.md](../CHANGELOG.md) for the full history, [RELEASE_NOTES.md](../
 
 ## Installation
 
-Build the Marketplace ZIP and CycloneDX SBOM with `mvn -B clean verify`. This development checkout builds `target/hop-mcp-connector-2.7.0.zip`. SBOM files are `target/bom.json` and `target/bom.xml`. Extract the ZIP at the Hop installation root or use the repository/catalog metadata in `marketplace/`. Restart Hop, then run `hop mcp --help`.
+Build the Marketplace ZIP and CycloneDX SBOM with `mvn -B clean verify`. This development checkout builds `target/hop-mcp-connector-2.7.1.zip`. SBOM files are `target/bom.json` and `target/bom.xml`. Extract the ZIP at the Hop installation root or use the repository/catalog metadata in `marketplace/`. Restart Hop, then run `hop mcp --help`.
 
 Hop runtime libraries (`hop-core`, `hop-engine`, and `hop-ui`) are provided by Hop and are not included in the ZIP. The ZIP includes the project license and notice.
 
@@ -321,7 +322,7 @@ The CI workflow also checks the Marketplace ZIP layout, license and notice files
 
 No official MCP Registry `server.json` is included: the registry's current package types do not include Apache Hop Marketplace ZIPs. MCPB is a separate package format and is not used to label this Marketplace artifact.
 
-Inspect the development package with `unzip -l target/hop-mcp-connector-2.7.0.zip`. It must contain `plugins/misc/hop-mcp-connector/`, `LICENSE`, and `NOTICE`. Hop provides its runtime JARs.
+Inspect the development package with `unzip -l target/hop-mcp-connector-2.7.1.zip`. It must contain `plugins/misc/hop-mcp-connector/`, `LICENSE`, and `NOTICE`. Hop provides its runtime JARs.
 
 ## Security reporting
 

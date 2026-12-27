@@ -14,13 +14,19 @@ import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Date;
+import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.hop.core.HopClientEnvironment;
+import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.variables.Variables;
 import org.apache.hop.server.HopServerMeta;
+import org.apache.hop.www.HopServerWorkflowStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -167,6 +173,87 @@ class HopServerClientTest {
   }
 
   @Test
+  void deliversAStopThoughItsThreadIsInterrupted() throws Exception {
+    answer("/hop/stopPipeline", 200, "<webresult/>");
+    Thread.currentThread().interrupt();
+    client(port()).stopPipeline("load", "id");
+    assertTrue(Thread.interrupted(), "The thread still knows that it was interrupted");
+    assertEquals(1, requests.size());
+
+    // A session that ends interrupts more than once, also while the request is on its way.
+    CountDownLatch arrived = new CountDownLatch(1);
+    CountDownLatch answer = new CountDownLatch(1);
+    http.createContext(
+        "/hop/stopWorkflow",
+        exchange -> {
+          arrived.countDown();
+          await(answer);
+          requests.add("stopped");
+          exchange.sendResponseHeaders(200, -1);
+          exchange.close();
+        });
+    answer("/hop/workflowStatus", 200, workflow("Halting"));
+    AtomicReference<Object> result = new AtomicReference<>();
+    Thread stopping =
+        new Thread(
+            () -> {
+              try {
+                result.set(client(port()).stopWorkflow("main", "id"));
+              } catch (Exception failure) {
+                result.set(failure);
+              }
+            });
+    stopping.start();
+    assertTrue(arrived.await(10, TimeUnit.SECONDS));
+    stopping.interrupt();
+    answer.countDown();
+    stopping.join(10_000);
+    assertEquals(true, result.get());
+    assertTrue(requests.contains("stopped"), requests::toString);
+  }
+
+  @Test
+  void repeatsTheStopOfAWorkflowUntilItHolds() throws Exception {
+    // It was told before it started, and forgot it when it did.
+    Iterator<String> states = List.of("Stopped", "Waiting", "Running", "Halting").iterator();
+    answer("/hop/stopWorkflow", 200, "<webresult/>");
+    answers("/hop/workflowStatus", () -> workflow(states.next()));
+    assertTrue(client(port()).stopWorkflow("main", "id"));
+    assertFalse(states.hasNext());
+    assertEquals(4, requests.stream().filter(r -> r.startsWith("/hop/stopWorkflow")).count());
+
+    http.removeContext("/hop/workflowStatus");
+    answer("/hop/workflowStatus", 200, workflow("Running"));
+    assertFalse(client(port(), Duration.ofMillis(400)).stopWorkflow("main", "id"));
+
+    // Its end date tells a workflow that was stopped from one that did not start.
+    HopServerWorkflowStatus ended = new HopServerWorkflowStatus("main", "id", "Stopped");
+    ended.setExecutionEndDate(new Date());
+    http.removeContext("/hop/workflowStatus");
+    answer("/hop/workflowStatus", 200, ended.getXml());
+    requests.clear();
+    assertTrue(client(port()).stopWorkflow("main", "id"));
+    assertEquals(2, requests.size(), requests::toString);
+  }
+
+  @Test
+  void stopsWhatItTakesOffTheServer() throws Exception {
+    for (String path :
+        List.of("stopPipeline", "removePipeline", "stopWorkflow", "removeWorkflow")) {
+      answer("/hop/" + path, 200, "<webresult/>");
+    }
+    client(port()).removePipeline("load", "1");
+    client(port()).removeWorkflow("main", "2");
+    assertEquals(
+        List.of(
+            "/hop/stopPipeline/?name=load&id=1&xml=Y",
+            "/hop/removePipeline/?name=load&id=1&xml=Y",
+            "/hop/stopWorkflow/?name=main&id=2&xml=Y",
+            "/hop/removeWorkflow/?name=main&id=2&xml=Y"),
+        requests.stream().map(request -> request.substring(0, request.indexOf(' '))).toList());
+  }
+
+  @Test
   void failsAtOnceWhenNothingListens() throws Exception {
     int closed = HopServerFixture.freePort();
     assertThrows(
@@ -195,12 +282,37 @@ class HopServerClientTest {
         timeout);
   }
 
+  private static String workflow(String state) throws HopException {
+    return new HopServerWorkflowStatus("main", "id", state).getXml();
+  }
+
+  private static void await(CountDownLatch latch) {
+    try {
+      latch.await(10, TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
   private void answer(String path, int status, String body) {
-    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+    answers(path, status, () -> body);
+  }
+
+  private void answers(String path, Callable<String> body) {
+    answers(path, 200, body);
+  }
+
+  private void answers(String path, int status, Callable<String> body) {
     // The JDK server matches the decoded path of a request.
     http.createContext(
         path.replace("%20", " "),
         exchange -> {
+          byte[] bytes;
+          try {
+            bytes = body.call().getBytes(StandardCharsets.UTF_8);
+          } catch (Exception failure) {
+            throw new IOException(failure);
+          }
           requests.add(
               exchange.getRequestURI()
                   + " "

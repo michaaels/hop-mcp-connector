@@ -5,7 +5,7 @@ name: MCP Connector for Apache Hop Community Repository
 url: https://github.com/michaaels/hop-mcp-connector/releases/download/
 primary: false
 enabled: true
-browse: false
+browse: true
 includeSnapshots: false
 catalogUrl: https://raw.githubusercontent.com/michaaels/hop-mcp-connector/main/marketplace/catalog.yaml
 urlTemplate: https://github.com/michaaels/hop-mcp-connector/releases/download/v${version}/${artifactId}-${version}.zip
@@ -15,7 +15,7 @@ description: Independent community MCP plugin for Apache Hop, distributed throug
 plugins:
   - groupId: io.github.michaaels
     artifactId: hop-mcp-connector
-    version: "2.7.0"
+    version: "2.7.1"
     minHopVersion: "2.20.0"
     maxHopVersion: "2.20.999"
     name: MCP Connector for Apache Hop

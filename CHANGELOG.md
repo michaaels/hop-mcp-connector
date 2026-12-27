@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.7.1 - 2026-12-27
+
+- Stop the runs on a Hop server when the session ends, as the guide says. `hop_execute` left its run going there, and a run of `hop_start_execution` could go on as well. A session that ends now waits until the server was told, at most 10 seconds. The stop of a workflow is repeated until it holds, also with `hop_stop_execution` and after a time limit.
+- List the connector when you search Hop's Marketplace: the repository definition now sets `browse: true`. Before, a search found nothing and it could only be installed by its full coordinate. If you had added the repository, import `marketplace/hop-marketplace-repo.yaml` again.
+
 ## 2.7.0 - 2026-12-26
 
 - Configure Hop servers, pipeline and workflow run configurations, execution information locations, data profiles and database connections with `hop_metadata_schema` and `hop_mutate_metadata`, behind the new `--allow-metadata-mutation` option. Changes keep the preview, SHA-256, protected backup, native reload and rollback guarantees. Passwords are accepted only as variables, and values that reach a JDBC URL cannot carry options.
