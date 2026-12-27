@@ -23,7 +23,7 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | 3. Fedora: dejar Hop con el conector 2.7.1, crear el proyecto y el entorno, y guardar la contraseña | local | pendiente |
 | 4. Prueba automática, tres veces seguidas | local | pendiente |
 | 5. Lo mismo desde una conversación con Claude, usando el MCP | local | pendiente |
-| 6. Cerrar Claude con un flujo en marcha y comprobar que se detiene | local | pendiente |
+| 6. Salir de Claude con `/exit` y un flujo en marcha, y comprobar que se detiene | local | pendiente |
 | 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | pendiente |
 | 8. Revisar los resultados y corregir lo que haga falta | nube | pendiente |
 
@@ -46,13 +46,14 @@ Notas de los pasos 5, 6 y 7:
 1. **Al actualizar, el Marketplace de Hop deja también la versión anterior del conector.** Hay que borrar antes su carpeta, `plugins/misc/hop-mcp-connector`. Pasa igual al descomprimir el ZIP encima. En las pruebas Hop cargó la nueva, pero si después se desinstala vuelve la antigua. Falta decirlo en la guía de instalación.
 2. **La contraseña de un Hop Server no puede llevar `ñ` ni tildes.** El cliente de Hop la envía en UTF-8 y su servidor la lee en Latin-1, así que responde que es incorrecta. Falta que el conector lo explique cuando ocurra.
 3. **La guía propone arrancar el servidor con `0.0.0.0`**, que lo abre en todas las redes del equipo. Es mejor indicar solo su dirección en la red local, como hace `servidor.sh`. Falta cambiarlo en `docs/remote-hop-server.md`.
+4. **Si el MCP se cierra de golpe, el flujo sigue en marcha en el servidor.** Pasa cuando el proceso de Java recibe directamente la orden de terminar, por ejemplo al cerrar la ventana de la terminal; en la simulación de la nube ocurrió siempre. Al salir de Claude Code de forma normal no pasa: se detuvo en 8 de 8. Falta corregirlo en el conector. Mientras tanto, hay que salir con `/exit`.
 
 ## Después
 
-- Corregir los tres puntos de arriba en el conector y su documentación.
+- Corregir los cuatro puntos de arriba en el conector y su documentación, empezando por el último.
 - Avisar a Apache Hop de los dos primeros, y de que su servidor olvida la orden de parar un workflow que acaba de arrancar. El conector ya evita esto último.
 - Esperar la revisión de [apache/hop#10274](https://github.com/apache/hop/pull/10274) y [apache/hop#10276](https://github.com/apache/hop/pull/10276), y la respuesta a la propuesta para ejecutar flujos, [apache/hop#10277](https://github.com/apache/hop/issues/10277).
 
 ## Registro
 
-- 2026-12-27 · nube · Guiones escritos y ensayados con Apache Hop 2.20.0 y el conector 2.7.1 instalado desde el Marketplace. Turno para el equipo local.
+- 2026-12-27 · nube · Guiones escritos y ensayados con Apache Hop 2.20.0 y el conector 2.7.1 instalado desde el Marketplace. Simulado también el cierre de Claude Code con un flujo en marcha. Turno para el equipo local.
