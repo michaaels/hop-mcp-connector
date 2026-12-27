@@ -25,6 +25,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Everything that needs a Hop server, against a real one in this process. */
 class HopServerIntegrationTest {
@@ -233,15 +235,44 @@ class HopServerIntegrationTest {
     assertEquals(0, runs("endless", "running"));
   }
 
-  @Test
-  void leavesNothingRunningOnTheServerWhenTheSessionEnds() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"endless.hpl", "endless.hwf"})
+  void leavesNothingRunningOnTheServerWhenTheSessionEnds(String path) throws Exception {
     endless("endless.hpl");
-    String operation =
-        (String) service.startExecution("endless.hpl", "remote", Map.of(), 60).get("operation_id");
-    await(() -> service.executionStatus(operation).containsKey("server_object_id"));
-    await(() -> server.running() == 1);
-    service.close();
-    await(() -> server.running() == 0);
+    endlessWorkflow("endless.hwf");
+    // Started, and with a caller that waits for its end
+    for (boolean callerWaits : new boolean[] {false, true}) {
+      if (callerWaits) {
+        new Thread(
+                () ->
+                    assertThrows(
+                        InterruptedException.class,
+                        () -> service.execute(path, "remote", Map.of(), 60)))
+            .start();
+      } else {
+        service.startExecution(path, "remote", Map.of(), 60);
+      }
+      await(() -> server.running() == 1);
+      service.close();
+      await(() -> server.running() == 0);
+      service = service(ALL);
+    }
+  }
+
+  @Test
+  void leavesNothingRunningWhenTheSessionEndsWhileARunStarts() throws Exception {
+    endless("endless.hpl");
+    endlessWorkflow("endless.hwf");
+    for (int i = 0; i < 12; i++) {
+      service.startExecution(i % 2 == 0 ? "endless.hwf" : "endless.hpl", "remote", Map.of(), 60);
+      Thread.sleep(i * 12L);
+      service.close();
+      // The process would end here, so nothing that this session does later counts.
+      await(() -> server.running() == 0);
+      Thread.sleep(100);
+      assertEquals(0, server.running(), "Run " + i + " started after it was stopped");
+      service = service(ALL);
+    }
   }
 
   @Test
@@ -384,6 +415,22 @@ class HopServerIntegrationTest {
         List.of(
             component(
                 "RowGenerator", "Rows", Map.of("never_ending", true, "interval_in_ms", "200"))),
+        null,
+        true);
+  }
+
+  private void endlessWorkflow(String path) throws Exception {
+    service.mutateDefinition(
+        path,
+        null,
+        List.of(
+            component("SPECIAL", "Start", Map.of()),
+            component(
+                "PIPELINE",
+                "Go",
+                Map.of(
+                    "filename", "${PROJECT_HOME}/endless.hpl", "run_configuration", "on server")),
+            Map.of("operation", "add_hop", "from", "Start", "to", "Go", "unconditional", true)),
         null,
         true);
   }

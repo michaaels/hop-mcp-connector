@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Stop the runs on a Hop server when the session ends, as the guide says. `hop_execute` left its run going there, and a run of `hop_start_execution` could go on as well, often a workflow that had just started. A session that ends now waits until the server was told, at most 10 seconds. The stop of a workflow is repeated until it holds, also with `hop_stop_execution` and after a time limit.
 - List the connector when you search Hop's Marketplace: the repository definition now sets `browse: true`. Before, a search found nothing and it could only be installed by its full coordinate. If you had added the repository, import `marketplace/hop-marketplace-repo.yaml` again.
 
 ## 2.7.0 - 2026-12-26

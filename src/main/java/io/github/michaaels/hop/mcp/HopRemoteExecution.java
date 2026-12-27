@@ -39,6 +39,9 @@ final class HopRemoteExecution {
       throw McpException.validation(
           "REMOTE_RUN_NOT_READY", "Nothing was started. " + String.join(" ", setup.blockers()));
     }
+    // Before the check for a cancellation that comes with the worker: whoever closes the session
+    // either sees that this run goes to a server or cancels it before it does.
+    progress.goesToServer();
     HopServerClient client = new HopServerClient(setup.serverMeta(), request.variables());
     HopRemoteRun.Engine engine;
     try {

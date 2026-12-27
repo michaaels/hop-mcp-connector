@@ -14,12 +14,18 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 @Timeout(20)
 class HopExecutionManagerTest {
+  private static final HopRunRequest RUN =
+      new HopRunRequest(
+          Path.of("fixture.hpl"), null, null, "local", Map.of(), 10, null, false, null);
+
   @Test
   void stoppedCallersRetainTheirCapacityUntilUninterruptibleNativeWorkersFinish() throws Exception {
     CountDownLatch entered = new CountDownLatch(4);
@@ -165,6 +171,63 @@ class HopExecutionManagerTest {
   }
 
   @Test
+  void closingWaitsUntilTheRunsOnAServerWereStopped() throws Exception {
+    for (boolean callerWaits : new boolean[] {false, true}) {
+      CountDownLatch sending = new CountDownLatch(1);
+      AtomicBoolean stopped = new AtomicBoolean();
+      ExecutorService callers = Executors.newSingleThreadExecutor();
+      HopExecutionManager manager =
+          new HopExecutionManager(
+              (request, progress, lifecycle) -> {
+                progress.goesToServer();
+                lifecycle.registerWorker();
+                Thread worker =
+                    new Thread(
+                        () -> {
+                          lifecycle.workerStarted();
+                          sending.countDown();
+                          // It only can be stopped once the server knows it.
+                          while (!lifecycle.cancellationRequested()) Thread.onSpinWait();
+                          LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(300));
+                          stopped.set(true);
+                          lifecycle.workerFinished();
+                        });
+                worker.start();
+                new CountDownLatch(1).await();
+                return Map.of();
+              },
+              callers);
+      if (callerWaits) {
+        new Thread(() -> assertThrows(InterruptedException.class, () -> manager.execute(RUN)))
+            .start();
+      } else {
+        manager.start(RUN);
+      }
+      assertTrue(sending.await(5, TimeUnit.SECONDS));
+      manager.close();
+      assertTrue(stopped.get(), "The process ends after this, and the run would go on");
+    }
+  }
+
+  @Test
+  void aRunThatComesAfterTheSessionEndedDoesNotStart() {
+    AtomicInteger starts = new AtomicInteger();
+    HopExecutionManager manager =
+        new HopExecutionManager(
+            (request, progress, lifecycle) -> {
+              lifecycle.checkCancellation();
+              starts.incrementAndGet();
+              return Map.of();
+            },
+            Executors.newSingleThreadExecutor());
+    manager.close();
+    assertThrows(InterruptedException.class, () -> manager.execute(RUN));
+    assertTrue(Thread.interrupted());
+    assertThrows(RejectedExecutionException.class, () -> manager.start(RUN));
+    assertEquals(0, starts.get());
+  }
+
+  @Test
   void nativeSubmissionFailureDoesNotLeakAnActiveWorker() {
     ExecutorService nativePool = Executors.newSingleThreadExecutor();
     nativePool.shutdown();
@@ -225,12 +288,7 @@ class HopExecutionManagerTest {
   }
 
   private static String start(HopExecutionManager manager) {
-    return (String)
-        manager
-            .start(
-                new HopRunRequest(
-                    Path.of("fixture.hpl"), null, null, "local", Map.of(), 10, null, false, null))
-            .get("operation_id");
+    return (String) manager.start(RUN).get("operation_id");
   }
 
   private static Map<String, Object> awaitState(

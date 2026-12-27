@@ -1,8 +1,11 @@
 package io.github.michaaels.hop.mcp;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -28,6 +31,11 @@ final class HopExecutionManager implements AutoCloseable {
   private final ExecutorService executor;
   private final NativeRunner runner;
   private final Map<String, Job> jobs = new ConcurrentHashMap<>();
+
+  /** The runs whose caller waits for the result, which have no operation id. */
+  private final Set<Job> waiting = ConcurrentHashMap.newKeySet();
+
+  private volatile boolean closed;
   private final AtomicInteger active = new AtomicInteger();
 
   HopExecutionManager() {
@@ -45,6 +53,28 @@ final class HopExecutionManager implements AutoCloseable {
   HopExecutionManager(NativeRunner runner, ExecutorService executor) {
     this.runner = runner;
     this.executor = executor;
+  }
+
+  /** Runs a definition while the caller waits, and stops it when the session ends. */
+  Map<String, Object> execute(HopRunRequest request) throws Exception {
+    Job job =
+        new Job(
+            request.file(),
+            request.runConfiguration(),
+            System.currentTimeMillis(),
+            this::completeWaiting);
+    job.caller = Thread.currentThread();
+    waiting.add(job);
+    // Whoever closes this either finds the run here, or is found by it.
+    if (closed) requestStop(job);
+    try {
+      return runner.execute(request, job.progress, job.lifecycle);
+    } finally {
+      synchronized (job) {
+        job.caller = null;
+      }
+      job.lifecycle.callerFinished();
+    }
   }
 
   Map<String, Object> start(HopRunRequest request) {
@@ -156,6 +186,7 @@ final class HopExecutionManager implements AutoCloseable {
         job.stopRequested = true;
         job.state = "stopping";
         job.lifecycle.cancel();
+        if (job.caller != null) job.caller.interrupt();
         Future<?> task = job.task;
         if (task != null && task.cancel(true) && !job.taskStarted) {
           job.terminalState = "stopped";
@@ -171,7 +202,16 @@ final class HopExecutionManager implements AutoCloseable {
     synchronized (job) {
       job.state = job.stopRequested ? "stopped" : job.terminalState;
       job.finishedAt = System.currentTimeMillis();
+      job.notifyAll();
       releaseActive(job);
+    }
+  }
+
+  private void completeWaiting(Job job) {
+    waiting.remove(job);
+    synchronized (job) {
+      job.finishedAt = System.currentTimeMillis();
+      job.notifyAll();
     }
   }
 
@@ -201,16 +241,18 @@ final class HopExecutionManager implements AutoCloseable {
 
   @Override
   public void close() {
-    boolean onServer = false;
-    for (Job job : jobs.values()) {
-      onServer |= job.progress.serverObjectId() != null && job.finishedAt == 0;
-      requestStop(job);
-    }
+    closed = true;
+    List<Job> open = new ArrayList<>(jobs.values());
+    open.addAll(waiting);
+    open.forEach(this::requestStop);
     executor.shutdownNow();
-    if (!onServer) return;
-    // A local run ends with this process; one on a Hop server has to be told.
+    // A local run ends with this process; one on a Hop server has to be told, and one that is only
+    // on its way there can be told once it arrived.
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(REMOTE_STOP_SECONDS);
     try {
-      executor.awaitTermination(REMOTE_STOP_SECONDS, TimeUnit.SECONDS);
+      for (Job job : open) {
+        if (job.progress.onServer()) job.awaitEnd(deadline);
+      }
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
     }
@@ -231,6 +273,7 @@ final class HopExecutionManager implements AutoCloseable {
     private boolean controllerFinished;
     private volatile String terminalState = "failed";
     private volatile FutureTask<Void> task;
+    private Thread caller;
     private volatile Map<String, Object> result;
     private volatile Map<String, Object> error;
 
@@ -243,6 +286,14 @@ final class HopExecutionManager implements AutoCloseable {
       this.runConfiguration = runConfiguration;
       this.startedAt = startedAt;
       this.lifecycle = new HopExecutionLifecycle(() -> completion.accept(this));
+    }
+
+    private synchronized void awaitEnd(long deadline) throws InterruptedException {
+      while (finishedAt == 0) {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) return;
+        TimeUnit.NANOSECONDS.timedWait(this, remaining);
+      }
     }
   }
 }

@@ -24,6 +24,7 @@ import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLContext;
 import org.apache.hop.core.encryption.Encr;
 import org.apache.hop.core.variables.IVariables;
+import org.apache.hop.pipeline.Pipeline;
 import org.apache.hop.server.HopServerMeta;
 import org.apache.hop.server.ServerConnectionManager;
 import org.apache.hop.www.GetPipelineStatusServlet;
@@ -48,6 +49,8 @@ final class HopServerClient {
 
   private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
   private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(20);
+  private static final Duration STOP_TIMEOUT = Duration.ofSeconds(5);
+  private static final long STOP_CHECK_MS = 100;
   private static final String METADATA_PATH = "/hop/api/v1/metadata/";
 
   private static boolean verificationKept;
@@ -132,20 +135,81 @@ final class HopServerClient {
   }
 
   void stopPipeline(String name, String id) throws Exception {
-    status(StopPipelineServlet.CONTEXT_PATH, name, id, "");
+    delivered(() -> status(StopPipelineServlet.CONTEXT_PATH, name, id, ""));
   }
 
-  void stopWorkflow(String name, String id) throws Exception {
-    status(StopWorkflowServlet.CONTEXT_PATH, name, id, "");
+  /**
+   * Hop answers that a workflow started a moment before it does, and a workflow that starts forgets
+   * that it was stopped. So this repeats the stop until the server shows that it holds.
+   *
+   * @return false when the server did not show that in time
+   */
+  boolean stopWorkflow(String name, String id) throws Exception {
+    long limit = Math.min(STOP_TIMEOUT.toNanos(), requestTimeout.toNanos());
+    return delivered(
+        () -> {
+          long deadline = System.nanoTime() + limit;
+          while (true) {
+            status(StopWorkflowServlet.CONTEXT_PATH, name, id, "");
+            if (stopHolds(workflowStatus(name, id, Integer.MAX_VALUE))) return true;
+            if (System.nanoTime() >= deadline) return false;
+            Thread.sleep(STOP_CHECK_MS);
+          }
+        });
   }
 
-  /** Takes a pipeline that never started off the server. */
+  /** "Stopped" alone is not enough: that is also what a workflow says that did not start yet. */
+  private static boolean stopHolds(HopServerWorkflowStatus status) {
+    return status.getStatusDescription() == null
+        || status.isFinished()
+        || status.getExecutionEndDate() != null
+        || Pipeline.STRING_HALTING.equalsIgnoreCase(status.getStatusDescription());
+  }
+
+  /**
+   * Takes a pipeline that did not start off the server. It is stopped first, in case it did start
+   * and only the answer was lost: Hop does not stop what it takes off.
+   */
   void removePipeline(String name, String id) throws Exception {
-    status(RemovePipelineServlet.CONTEXT_PATH, name, id, "");
+    delivered(
+        () -> {
+          status(StopPipelineServlet.CONTEXT_PATH, name, id, "");
+          return status(RemovePipelineServlet.CONTEXT_PATH, name, id, "");
+        });
   }
 
   void removeWorkflow(String name, String id) throws Exception {
-    status(RemoveWorkflowServlet.CONTEXT_PATH, name, id, "");
+    delivered(
+        () -> {
+          status(StopWorkflowServlet.CONTEXT_PATH, name, id, "");
+          return status(RemoveWorkflowServlet.CONTEXT_PATH, name, id, "");
+        });
+  }
+
+  /**
+   * Does what ends a run, and waits for it whatever happens to this thread. A session that ends
+   * interrupts the threads of a run more than once, and an interruption takes a request back that
+   * is on its way: the run would go on on the server. Each request has its own time limit.
+   */
+  private static <T> T delivered(Callable<T> work) throws Exception {
+    FutureTask<T> task = new FutureTask<>(work);
+    Thread thread = new Thread(task, "hop-mcp-connector-server-stop");
+    thread.setDaemon(true);
+    thread.start();
+    boolean interrupted = false;
+    try {
+      while (true) {
+        try {
+          return task.get();
+        } catch (InterruptedException again) {
+          interrupted = true;
+        }
+      }
+    } catch (ExecutionException failed) {
+      throw failed.getCause() instanceof Exception cause ? cause : failed;
+    } finally {
+      if (interrupted) Thread.currentThread().interrupt();
+    }
   }
 
   private String status(String path, String name, String id, String more) throws Exception {

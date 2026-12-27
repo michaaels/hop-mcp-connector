@@ -98,11 +98,7 @@ final class HopRemoteWorkflow extends RemoteWorkflowEngine implements HopRemoteR
   public boolean stopOnServer() {
     if (containerId == null) return true;
     try {
-      client.stopWorkflow(workflowMeta.getName(), containerId);
-      return true;
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
-      return false;
+      return client.stopWorkflow(workflowMeta.getName(), containerId);
     } catch (Exception unreachable) {
       return false;
     }
@@ -111,8 +107,6 @@ final class HopRemoteWorkflow extends RemoteWorkflowEngine implements HopRemoteR
   private void discard() {
     try {
       client.removeWorkflow(workflowMeta.getName(), containerId);
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
     } catch (Exception unreachable) {
       // The server drops it on its own after a while.
     }

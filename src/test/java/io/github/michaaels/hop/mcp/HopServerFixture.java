@@ -28,6 +28,7 @@ final class HopServerFixture implements AutoCloseable {
   private final Path home;
   private final MultiMetadataProvider metadata;
   private final PipelineMap pipelines = new PipelineMap();
+  private final WorkflowMap workflows = new WorkflowMap();
   private final WebServer server;
 
   HopServerFixture(Path home) throws Exception {
@@ -41,7 +42,6 @@ final class HopServerFixture implements AutoCloseable {
     config.setVariables(variables);
     config.setMetadataProvider(metadata);
     pipelines.setHopServerConfig(config);
-    WorkflowMap workflows = new WorkflowMap();
     workflows.setHopServerConfig(config);
     server = new WebServer(new LogChannel("Test"), pipelines, workflows, "127.0.0.1", port);
     server.start();
@@ -74,10 +74,14 @@ final class HopServerFixture implements AutoCloseable {
         : ((FileExecutionInfoLocation) location.getExecutionInfoLocation()).getRootFolder();
   }
 
+  /** The pipelines and workflows that go on. A workflow does until what it runs ended. */
   long running() {
     return pipelines.getPipelineObjects().stream()
-        .filter(entry -> pipelines.getPipeline(entry).isRunning())
-        .count();
+            .filter(entry -> pipelines.getPipeline(entry).isRunning())
+            .count()
+        + workflows.getWorkflowObjects().stream()
+            .filter(entry -> workflows.getWorkflow(entry).isActive())
+            .count();
   }
 
   static MultiMetadataProvider provider(Path folder, IVariables variables) {
