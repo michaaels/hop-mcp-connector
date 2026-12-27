@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** With logs that Hop 2.20 wrote for these failures. */
 class HopLogErrorsTest {
@@ -143,6 +144,38 @@ class HopLogErrorsTest {
     assertTrue(text.startsWith("It failed\nReason number 0\n"));
     assertTrue(text.endsWith("Reason number 199"));
     assertFalse(text.contains("Reason number 100"));
+  }
+
+  @Test
+  void hidesASecretThatTheShortenedTextWouldCutInTwo() {
+    String secret = "s3cr3t-".repeat(HopLogErrors.MAX_TEXT_LENGTH);
+    for (String said :
+        List.of(
+            "a - ERROR: It failed with token=\"" + secret + "\"",
+            // The value on a line of its own, after the date and the component that it starts with
+            "a - ERROR: It failed with password:\n" + DATE + "a - " + secret)) {
+      HopLogErrors.LogError error = HopLogErrors.of(DATE + said, 1).getFirst();
+      assertTrue(error.text().startsWith("It failed with "), error.text());
+      assertFalse(error.text().contains("s3cr3t"), error.text());
+      assertFalse(error.told(100).contains("s3cr3t"));
+      assertFalse(error.dated().contains("s3cr3t"));
+    }
+  }
+
+  @Test
+  @Timeout(5)
+  void readsAnErrorThatALotOfLinesFollow() {
+    StringBuilder log = new StringBuilder(DATE + "a - ERROR: It failed\n");
+    for (int i = 0; i < 60_000; i++) {
+      log.append(DATE).append("a - Row ").append(i).append(" of what this component writes\n");
+    }
+    log.append(DATE).append("b - ERROR: ").append("x".repeat(1_000_000)).append('\n');
+    log.append(DATE).append("c - ERROR: The last one\n");
+    List<HopLogErrors.LogError> errors = HopLogErrors.of(log.toString(), 10);
+    assertEquals(
+        List.of("a", "b", "c"), errors.stream().map(HopLogErrors.LogError::component).toList());
+    assertTrue(errors.getFirst().text().startsWith("It failed\nRow 0 of"));
+    assertEquals("The last one", errors.getLast().text());
   }
 
   private static String log(String... lines) {

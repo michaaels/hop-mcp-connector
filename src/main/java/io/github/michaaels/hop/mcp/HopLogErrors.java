@@ -10,13 +10,18 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The errors in a log text of Hop, each one with its reason. Hop writes an error as lines that
- * start with the same date and component. The first one is often as general as "Unexpected error";
- * the reason comes after it, mixed with a stack trace.
+ * The errors in a log text of Hop, each one with its reason and without secrets. Hop writes an
+ * error as lines that start with the same date and component. The first one is often as general as
+ * "Unexpected error"; the reason comes after it, mixed with a stack trace.
  */
 final class HopLogErrors {
   /** Longer than any reason that helps, and short enough to read many of them. */
   static final int MAX_TEXT_LENGTH = 2_000;
+
+  // A component can go on writing in the same second, which looks like more of its error.
+  private static final int MAX_LINES = 500;
+  private static final int MAX_LINE_LENGTH = 10_000;
+  private static final int MAX_COLLECTED_LENGTH = 60_000;
 
   private static final String DATE = "\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2} - ";
   private static final Pattern DATED = Pattern.compile(DATE);
@@ -61,14 +66,20 @@ final class HopLogErrors {
       Matcher first = FIRST_LINE.matcher(lines.get(i));
       if (!first.matches()) continue;
       String prefix = first.group(1) == null ? "" : first.group(1);
-      List<String> said = new ArrayList<>(List.of(first.group(3)));
+      List<String> said = new ArrayList<>(List.of(bounded(first.group(3))));
       while (i + 1 < lines.size() && continues(lines.get(i + 1), prefix)) {
         String line = lines.get(++i);
-        said.add(line.length() < prefix.length() ? "" : line.substring(prefix.length()));
+        if (said.size() == MAX_LINES) continue;
+        said.add(line.length() < prefix.length() ? "" : bounded(line.substring(prefix.length())));
       }
       errors.add(new LogError(prefix, first.group(2) == null ? "" : first.group(2), reason(said)));
     }
     return errors;
+  }
+
+  /** Without its end, so that the name of a secret stays with what is left of it. */
+  private static String bounded(String line) {
+    return line.length() <= MAX_LINE_LENGTH ? line : line.substring(0, MAX_LINE_LENGTH);
   }
 
   /** Puts each line apart again. Hop's client joins the lines of an answer of a server. */
@@ -111,7 +122,7 @@ final class HopLogErrors {
     return date.find() ? line.substring(date.start()) : null;
   }
 
-  /** What an error says, from the lines of its message, without its stack trace. */
+  /** What an error says, from the lines of its message, without its stack trace or secrets. */
   static String reason(List<String> lines) {
     StringBuilder text = new StringBuilder(lines.getFirst().strip());
     boolean afterTrace = false;
@@ -125,7 +136,9 @@ final class HopLogErrors {
       Matcher exception = EXCEPTION.matcher(line);
       boolean cause = line.startsWith("Caused by: ") || line.startsWith("Suppressed: ");
       // The component went on with something else, which the log does not separate.
-      if (ROW_COUNTS.matcher(line).matches() || (afterTrace && !cause)) break;
+      if (ROW_COUNTS.matcher(line).matches()
+          || (afterTrace && !cause)
+          || text.length() > MAX_COLLECTED_LENGTH) break;
       afterTrace = false;
       String told = exception.matches() ? exception.group(1) : line;
       // An exception repeats the message of its cause.
@@ -133,7 +146,8 @@ final class HopLogErrors {
         text.append('\n').append(line);
       }
     }
-    return shortened(text.toString(), MAX_TEXT_LENGTH);
+    // Before it is shortened, which could leave a part of a secret without the name that tells it.
+    return shortened(SensitiveData.redactSensitiveText(text.toString()), MAX_TEXT_LENGTH);
   }
 
   private static boolean continues(String line, String prefix) {

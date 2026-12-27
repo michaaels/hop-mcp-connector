@@ -1207,7 +1207,7 @@ final class HopExecutionRepository {
         && !List.of("running", "finished", "failed", "stopped", "unknown", "unavailable")
             .contains(value)) {
       throw new IllegalArgumentException(
-          "status must be running, finished, failed, stopped, or unknown");
+          "status must be running, finished, failed, stopped, unknown or unavailable");
     }
     return value;
   }

@@ -279,12 +279,12 @@ class HopExecutionManagerTest {
   void whatWaitsForASilentServerLeavesItsPlaceToOtherRuns() throws Exception {
     AtomicBoolean ends = new AtomicBoolean();
     CountDownLatch silent = new CountDownLatch(4);
-    ExecutorService callers = Executors.newCachedThreadPool();
     HopExecutionManager.NativeRunner runner =
         (request, progress, lifecycle) -> {
           if (request == RUN) return Map.of();
           progress.goesToServer(setup());
           progress.serverDoesNotAnswer(null);
+          progress.startedOnServer("log", "run");
           silent.countDown();
           // As the repeated stop does, this goes on though it is interrupted.
           while (!ends.get()) {
@@ -294,7 +294,8 @@ class HopExecutionManagerTest {
           }
           throw new InterruptedException();
         };
-    try (HopExecutionManager manager = new HopExecutionManager(runner, callers, 50)) {
+    // With the threads that it has in production
+    try (HopExecutionManager manager = new HopExecutionManager(runner, 50)) {
       List<String> ids = new ArrayList<>();
       for (int i = 0; i < 4; i++) {
         ids.add((String) manager.start(REMOTE_RUN).get("operation_id"));
@@ -305,12 +306,27 @@ class HopExecutionManagerTest {
       ids.forEach(manager::stop);
       awaitState(manager, start(manager), "completed");
       assertEquals("stopping", manager.status(ids.getFirst()).get("state"));
+
+      // Not without a limit, because each of them keeps its threads.
+      IllegalStateException full =
+          assertThrows(
+              IllegalStateException.class,
+              () -> {
+                for (int i = 0; i < 40; i++) {
+                  String id = (String) manager.start(REMOTE_RUN).get("operation_id");
+                  ids.add(id);
+                  awaitState(manager, id, "running", "server_object_id");
+                  manager.stop(id);
+                  Thread.sleep(60);
+                }
+              });
+      assertTrue(full.getMessage().contains("Maximum concurrent"), full.getMessage());
+      assertEquals(16 + 4, ids.size());
       ends.set(true);
       for (String id : ids) awaitState(manager, id, "stopped");
       assertEquals(0, manager.status(ids.getFirst()).get("active_executions"));
     } finally {
       ends.set(true);
-      callers.shutdownNow();
     }
   }
 

@@ -22,6 +22,8 @@ import org.apache.hop.core.logging.LogChannel;
 final class HopExecutionManager implements AutoCloseable {
   private static final int MAX_ACTIVE_EXECUTIONS = 4;
   private static final int MAX_RETAINED_EXECUTIONS = 100;
+  // Runs that gave their place back and still wait for a server that is off.
+  private static final int MAX_WAITING_FOR_A_SERVER = 16;
   private static final int REMOTE_STOP_SECONDS = 10;
   private static final long SILENCE_CHECK_MS = 500;
 
@@ -49,15 +51,20 @@ final class HopExecutionManager implements AutoCloseable {
   private final AtomicInteger active = new AtomicInteger();
 
   HopExecutionManager() {
+    this(HopNative::execute, HopRemoteRun.MAX_SILENCE_MS);
+  }
+
+  HopExecutionManager(NativeRunner runner, long maxSilence) {
     this(
-        HopNative::execute,
-        Executors.newFixedThreadPool(
-            MAX_ACTIVE_EXECUTIONS,
+        runner,
+        // The places are counted in active. A run that gives its place back keeps its thread.
+        Executors.newCachedThreadPool(
             runnable -> {
               Thread thread = new Thread(runnable, "hop-mcp-connector-async-execution");
               thread.setDaemon(true);
               return thread;
-            }));
+            }),
+        maxSilence);
   }
 
   HopExecutionManager(NativeRunner runner, ExecutorService executor) {
@@ -121,11 +128,7 @@ final class HopExecutionManager implements AutoCloseable {
           "timeout_seconds must be between 1 and " + HopNative.MAX_EXECUTION_TIMEOUT_SECONDS);
     }
     retainCompletedJobs();
-    // What only waits to be stopped on a server that is off does nothing here.
-    jobs.values().stream()
-        .filter(job -> "stopping".equals(job.state))
-        .filter(job -> job.progress.silentMillis() >= maxSilence)
-        .forEach(this::releaseActive);
+    releaseWhatWaitsForAServer();
     if (active.incrementAndGet() > MAX_ACTIVE_EXECUTIONS) {
       active.decrementAndGet();
       throw new IllegalStateException(
@@ -143,6 +146,17 @@ final class HopExecutionManager implements AutoCloseable {
       throw e;
     }
     return status(id);
+  }
+
+  /** What only waits to be stopped on a server that is off does nothing here. */
+  private void releaseWhatWaitsForAServer() {
+    long waitingForAServer =
+        jobs.values().stream().filter(job -> job.activeReleased.get() && !job.hasEnded()).count();
+    jobs.values().stream()
+        .filter(job -> "stopping".equals(job.state) && !job.activeReleased.get())
+        .filter(job -> job.progress.silentMillis() >= maxSilence)
+        .limit(Math.max(0, MAX_WAITING_FOR_A_SERVER - waitingForAServer))
+        .forEach(this::releaseActive);
   }
 
   private FutureTask<Void> task(Job job, HopRunRequest request) {
