@@ -1,0 +1,58 @@
+# Continuar
+
+Punto de encuentro entre dos sesiones de Claude: la de la **nube** y la del **equipo local**. Quien empieza lee este archivo; quien termina un paso lo actualiza.
+
+**Turno: equipo local.** Actualizado el 2026-12-27 por la nube.
+
+## Reglas
+
+- Rama compartida: `claude/tender-thompson-e9kg6t`. Antes de empezar y antes de subir, `git pull --ff-only`. Si no se puede avanzar así, se une con `git pull --no-rebase`. Nunca se fuerza la subida.
+- Cada paso terminado: cambiar su estado, añadir una línea al registro, confirmar y subir.
+- Trabaja quien tiene el turno. Al terminar, le pasa el turno al otro en la línea de arriba.
+- El equipo local ejecuta y anota. El código del conector lo cambia la nube, donde están todas sus pruebas.
+- **Este repositorio es público.** Aquí no se escriben contraseñas, direcciones de red, nombres de usuario ni rutas personales. Se dice «HP Mini», «Fedora» o «la carpeta de Hop».
+
+## Ahora: prueba con la HP Mini
+
+Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Hop Server remoto, lee su auditoría y su log, ayuda a corregir un fallo y no deja nada en marcha al cerrar la sesión. Hasta ahora solo se había probado con servidores del mismo equipo.
+
+| Paso | Dónde | Estado |
+| --- | --- | --- |
+| 1. Escribir y ensayar los guiones de `pruebas/hp-mini/` | nube | hecho |
+| 2. HP Mini: instalar Apache Hop 2.20.0, cambiar la contraseña y arrancar el servidor | local | pendiente |
+| 3. Fedora: dejar Hop con el conector 2.7.1, crear el proyecto y el entorno, y guardar la contraseña | local | pendiente |
+| 4. Prueba automática, tres veces seguidas | local | pendiente |
+| 5. Lo mismo desde una conversación con Claude, usando el MCP | local | pendiente |
+| 6. Cerrar Claude con un flujo en marcha y comprobar que se detiene | local | pendiente |
+| 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | pendiente |
+| 8. Revisar los resultados y corregir lo que haga falta | nube | pendiente |
+
+### Resultados
+
+| Vuelta | Correctas | Duración | Memoria del servidor | Qué falló |
+| --- | --- | --- | --- | --- |
+| Ensayo de la nube, velocidad normal | 14 de 14, dos veces | 35 y 38 s | 405 MB | nada |
+| Ensayo de la nube, servidor muy lento | 14 de 14, dos veces | 38 y 41 s | 288 MB | nada |
+| HP Mini, 1 | | | | |
+| HP Mini, 2 | | | | |
+| HP Mini, 3 | | | | |
+
+Notas de los pasos 5, 6 y 7:
+
+- …
+
+## Encontrado al preparar la prueba
+
+1. **Al actualizar, el Marketplace de Hop deja también la versión anterior del conector.** Hay que borrar antes su carpeta, `plugins/misc/hop-mcp-connector`. Pasa igual al descomprimir el ZIP encima. En las pruebas Hop cargó la nueva, pero si después se desinstala vuelve la antigua. Falta decirlo en la guía de instalación.
+2. **La contraseña de un Hop Server no puede llevar `ñ` ni tildes.** El cliente de Hop la envía en UTF-8 y su servidor la lee en Latin-1, así que responde que es incorrecta. Falta que el conector lo explique cuando ocurra.
+3. **La guía propone arrancar el servidor con `0.0.0.0`**, que lo abre en todas las redes del equipo. Es mejor indicar solo su dirección en la red local, como hace `servidor.sh`. Falta cambiarlo en `docs/remote-hop-server.md`.
+
+## Después
+
+- Corregir los tres puntos de arriba en el conector y su documentación.
+- Avisar a Apache Hop de los dos primeros, y de que su servidor olvida la orden de parar un workflow que acaba de arrancar. El conector ya evita esto último.
+- Esperar la revisión de [apache/hop#10274](https://github.com/apache/hop/pull/10274) y [apache/hop#10276](https://github.com/apache/hop/pull/10276), y la respuesta a la propuesta para ejecutar flujos, [apache/hop#10277](https://github.com/apache/hop/issues/10277).
+
+## Registro
+
+- 2026-12-27 · nube · Guiones escritos y ensayados con Apache Hop 2.20.0 y el conector 2.7.1 instalado desde el Marketplace. Turno para el equipo local.
