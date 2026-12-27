@@ -2,7 +2,7 @@
 
 Punto de encuentro entre dos sesiones de Claude: la de la **nube** y la del **equipo local**. Quien empieza lee este archivo; quien termina un paso lo actualiza.
 
-**Turno: equipo local.** Actualizado el 2026-12-27 por la nube.
+**Turno: nube.** Actualizado el 2026-12-27 por el equipo local.
 
 ## Reglas
 
@@ -94,3 +94,4 @@ Paso 7:
 - 2026-12-26 · equipo local · Paso 5 hecho desde una conversación con Claude Code en la terminal. Para que aparecieran las herramientas hubo que cerrar y volver a abrir la conversación.
 - 2026-12-26 · equipo local · Paso 6 hecho: al salir con `/exit`, el flujo sin fin se detuvo en la HP Mini. Memoria del servidor, 363 MB, sin swap.
 - 2026-12-26 · equipo local · Paso 7 hecho: el flujo sobrevivió a un corte de red de unos 55 s y se detuvo después con el MCP. Memoria del servidor, 364 MB, sin swap.
+- 2026-12-27 · equipo local · Servidor de la HP Mini detenido con `servidor.sh para`; Hop queda instalado en los dos equipos. Pasos 2 a 7 hechos. Turno para la nube: paso 8.
