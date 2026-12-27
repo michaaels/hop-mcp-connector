@@ -21,7 +21,7 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | 1. Escribir y ensayar los guiones de `pruebas/hp-mini/` | nube | hecho |
 | 2. HP Mini: instalar Apache Hop 2.20.0, cambiar la contraseña y arrancar el servidor | local | hecho |
 | 3. Fedora: dejar Hop con el conector 2.7.1, crear el proyecto y el entorno, y guardar la contraseña | local | hecho |
-| 4. Prueba automática, tres veces seguidas | local | pendiente |
+| 4. Prueba automática, tres veces seguidas | local | hecho |
 | 5. Lo mismo desde una conversación con Claude, usando el MCP | local | pendiente |
 | 6. Salir de Claude con `/exit` y un flujo en marcha, y comprobar que se detiene | local | pendiente |
 | 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | pendiente |
@@ -33,9 +33,17 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | --- | --- | --- | --- | --- |
 | Ensayo de la nube, velocidad normal | 14 de 14, dos veces | 35 y 38 s | 405 MB | nada |
 | Ensayo de la nube, servidor muy lento | 14 de 14, dos veces | 38 y 41 s | 288 MB | nada |
-| HP Mini, 1 | | | | |
-| HP Mini, 2 | | | | |
-| HP Mini, 3 | | | | |
+| HP Mini, 1 | 14 de 14 | 42 s | 324 MB | nada |
+| HP Mini, 2 | 14 de 14 | 30 s | 336 MB | nada |
+| HP Mini, 3 | 14 de 14 | 36 s | 339 MB | nada |
+
+Visto en las tres vueltas, sin que ninguna comprobación fallara:
+
+- El registro del servidor tiene dos `NullPointerException` en `/hop/workflowStatus/`, una en cada una de las dos primeras vueltas: `Workflow.getStatusDescription` (`Workflow.java:1442`) usa `getResult()` cuando todavía es nulo. Es de Hop Server, no del conector.
+- La primera consulta de la ubicación `auditoria`, antes de crearla, deja en el servidor una `HopApiNotFoundException` con toda su traza. No afecta, pero ensucia el registro.
+- El diagnóstico tardó 2,0, 3,0 y 6,2 s. Con tres datos no se sabe si crece con el número de auditorías guardadas; conviene mirarlo.
+- El reloj de la HP Mini va unos 65 s por detrás del de la Fedora, así que las horas de la auditoría y las del log local no coinciden.
+- El servidor no usó swap.
 
 Notas de los pasos 5, 6 y 7:
 
@@ -59,3 +67,4 @@ Notas de los pasos 5, 6 y 7:
 - 2026-12-27 · nube · Guiones escritos y ensayados con Apache Hop 2.20.0 y el conector 2.7.1 instalado desde el Marketplace. Simulado también el cierre de Claude Code con un flujo en marcha. Turno para el equipo local.
 - 2026-12-26 · equipo local · Paso 2 hecho. Hop Server en marcha en la HP Mini (procesador Atom N455, 955 MB de RAM): responde 401 y el puerto solo escucha en su dirección. Arrancar tardó 50 s; memoria inicial, 276 MB. `servidor.sh clave` tardó unos 75 s en convertir la contraseña sin mostrar nada, y parecía colgado: conviene que avise de la espera.
 - 2026-12-26 · equipo local · Paso 3 hecho. Hop 2.20.0 instalado aparte en la Fedora, con un solo conector, el 2.7.1, desde el Marketplace. El Java del sistema es el 25, así que se usa un Java 21 con `HOP_JAVA_HOME`. Al crear el entorno, Hop muestra un `ERROR` porque el archivo de variables no existe todavía, pero lo crea vacío y sigue bien.
+- 2026-12-26 · equipo local · Paso 4 hecho: tres vueltas seguidas, 14 de 14 en cada una. MCP registrado solo para el usuario, para el paso 5.
