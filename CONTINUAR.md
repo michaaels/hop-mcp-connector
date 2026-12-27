@@ -2,7 +2,7 @@
 
 Punto de encuentro entre dos sesiones de Claude: la de la **nube** y la del **equipo local**. Quien empieza lee este archivo; quien termina un paso lo actualiza.
 
-**Turno: nube.** Actualizado el 2026-12-27 por la nube. La 2.7.2 está preparada y probada; falta publicarla.
+**Turno: equipo local, cuando la 2.7.2 esté publicada.** Actualizado el 2026-12-27 por la nube. Ya está en `main`; falta crear la etiqueta `v2.7.2`.
 
 ## Reglas
 
@@ -26,7 +26,7 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | 6. Salir de Claude con `/exit` y un flujo en marcha, y comprobar que se detiene | local | hecho |
 | 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | hecho |
 | 8. Revisar los resultados y corregir lo que haga falta | nube | hecho: versión 2.7.2 |
-| 9. Publicar la 2.7.2 | nube | pendiente |
+| 9. Publicar la 2.7.2 | nube y usuario | fusionada; falta la etiqueta |
 | 10. Actualizar el conector en los equipos y repetir el paso 4, que ahora son 16 comprobaciones | local | pendiente |
 
 ### Resultados
@@ -113,4 +113,5 @@ Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno 
 - 2026-12-26 · equipo local · Paso 6 hecho: al salir con `/exit`, el flujo sin fin se detuvo en la HP Mini. Memoria del servidor, 363 MB, sin swap.
 - 2026-12-26 · equipo local · Paso 7 hecho: el flujo sobrevivió a un corte de red de unos 55 s y se detuvo después con el MCP. Memoria del servidor, 364 MB, sin swap.
 - 2026-12-27 · equipo local · Servidor de la HP Mini detenido con `servidor.sh para`; Hop queda instalado en los dos equipos. Pasos 2 a 7 hechos. Turno para la nube: paso 8.
-- 2026-12-27 · nube · Paso 8 hecho. Reproducido aquí todo lo anotado, con servidores reales, y corregido en la 2.7.2. 345 pruebas automáticas sin fallos, instalación comprobada en un Hop limpio y la prueba de la HP Mini, 16 de 16 con un servidor lento.
+- 2026-12-27 · nube · Paso 8 hecho. Reproducido aquí todo lo anotado, con servidores reales, y corregido en la 2.7.2. 347 pruebas automáticas sin fallos, instalación comprobada en un Hop limpio y la prueba de la HP Mini, 16 de 16 con un servidor lento.
+- 2026-12-27 · nube · 2.7.2 fusionada en `main` con todas las comprobaciones de GitHub en verde, también en Windows. La revisión encontró dos defectos en el cambio, corregidos antes de fusionar.
