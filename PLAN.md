@@ -13,9 +13,9 @@ Todo se prepara en ramas de [michaaels/hop](https://github.com/michaaels/hop). N
 | 1c. Contraseñas con ñ o tildes en Hop Server | `server-login-utf8` | hecho: 2.170 pruebas; `hop run` recibía un 401 con «contraseña», ahora ejecuta |
 | 2. Ejecutar y parar flujos en los motores locales ([apache/hop#10277](https://github.com/apache/hop/issues/10277)) | `mcp-run-scope`, encima de `mcp-read-executions` | hecho: 358 pruebas; ciclo completo en un Hop 2.21 real: falla, se corrige con el MCP y vuelve a ejecutarse bien |
 | 3. Lo mismo en un Hop Server remoto | `mcp-run-remote`, encima de `mcp-run-scope` | hecho: 2.166 pruebas del motor y 370 del módulo; con servidores 2.21 y 2.20 reales: ciclo completo de arreglo, red cortada 20 s, 16 de 16 cierres y 40 de 40 paradas |
-| 4. Probar conexiones y comprobaciones a fondo | — | en curso |
-| 5. Propuesta escrita de Live Sync | — | pendiente |
-| 6. Guion de publicación y resumen | — | pendiente |
+| 4. Probar conexiones y comprobaciones a fondo | `mcp-run-checks`, encima de `mcp-run-scope` | hecho: 370 pruebas; probado con PostgreSQL, un Hop Server y un servidor que no contesta, y ninguna contraseña sale en las respuestas ni en el registro |
+| 5. Propuesta escrita de Live Sync | `mcp-drafts`, con los textos | hecho: propuesta en inglés; en la interfaz de Hop 2.21 real se comprobó que hoy se pierden cambios sin avisar cuando un agente toca un archivo abierto |
+| 6. Guion de publicación y resumen | `mcp-drafts` | en curso |
 
 Antes de cada etapa se mira si hay comentarios nuevos en [apache/hop#10274](https://github.com/apache/hop/pull/10274), [apache/hop#10276](https://github.com/apache/hop/pull/10276) y apache/hop#10277, y si hay resultados de la HP Mini. Eso va primero.
 
@@ -38,9 +38,15 @@ Antes de cada etapa se mira si hay comentarios nuevos en [apache/hop#10274](http
 - Etapa 3: si el servidor deja de contestar, se le sigue preguntando hasta 10 minutos. Los motores remotos de Hop se rinden al primer fallo; no se arregla en el motor, pero queda como posible aviso aparte.
 - Etapa 3: Hop guardaba lo que ejecuta un servidor como si lo hubiera lanzado otra ejecución, y no salía en las listas. El arreglo va en esta rama, en un commit propio.
 
+- Etapa 4: dos herramientas, `verify_file` (lo que hace el botón «Verificar» de Hop) y `test_connection` (bases de datos, servidores y auditorías). Los demás tipos de conexión no tienen en Hop una forma común de probarse, así que quedan fuera.
+- Etapa 4: no aceptan propuestas sin aplicar, porque comprobar un archivo puede ejecutar el código que lleva dentro.
+- Etapa 4: esperan 45 segundos como mucho. Lo que se queda colgado no bloquea lo demás.
+- Etapa 5: la propuesta va en tres pasos que sirven por separado. El primero, no perder trabajo sin avisar, no necesita el MCP y podría enviarse antes como fallo.
+
 ## Registro
 
 - 2026-12-29 · Plan guardado. Sin comentarios nuevos en Apache Hop ni resultados de la HP Mini.
 - 2026-12-29 · Etapa 1 hecha: tres ramas subidas, con sus textos en inglés. Se pueden fusionar en cualquier orden.
 - 2026-12-29 · Etapa 2 hecha y subida, con su texto en inglés. Es un borrador hasta que se acuerde el permiso en apache/hop#10277.
 - 2026-12-29 · Etapa 3 hecha y subida, con su texto en inglés.
+- 2026-12-29 · Etapas 4 y 5 hechas. La 3 y la 4 se unen sin conflictos en el código, y juntas pasan las pruebas.
