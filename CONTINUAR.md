@@ -2,7 +2,7 @@
 
 Punto de encuentro entre dos sesiones de Claude: la de la **nube** y la del **equipo local**. Quien empieza lee este archivo; quien termina un paso lo actualiza.
 
-**Turno: equipo local, cuando la 2.7.2 esté publicada.** Actualizado el 2026-12-27 por la nube. Ya está en `main`; falta crear la etiqueta `v2.7.2`.
+**Turno: equipo local.** Actualizado el 2026-12-29 por la nube. La 2.7.2 está publicada y comprobada; siguen los pasos 10 a 13.
 
 ## Reglas
 
@@ -26,8 +26,31 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | 6. Salir de Claude con `/exit` y un flujo en marcha, y comprobar que se detiene | local | hecho |
 | 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | hecho |
 | 8. Revisar los resultados y corregir lo que haga falta | nube | hecho: versión 2.7.2 |
-| 9. Publicar la 2.7.2 | nube y usuario | fusionada; falta la etiqueta |
-| 10. Actualizar el conector en los equipos y repetir el paso 4, que ahora son 16 comprobaciones | local | pendiente |
+| 9. Publicar la 2.7.2 | nube y usuario | hecho |
+| 10. Fedora: cambiar el conector a la 2.7.2 | local | pendiente |
+| 11. Repetir la prueba automática, tres veces: ahora son 16 comprobaciones | local | pendiente |
+| 12. Cerrar la ventana de la terminal con un flujo en marcha, y comprobar que se detiene | local | pendiente |
+| 13. Cortar la red más de un minuto con un flujo en marcha (opcional) | local | pendiente |
+
+### Cómo hacer los pasos 10 a 13
+
+Solo el equipo Fedora lleva el conector. La HP Mini no necesita cambios: basta con arrancar el servidor.
+
+**Paso 10.** Con Hop y las demás sesiones de Claude que usen el MCP cerradas, desde la carpeta de Hop de la prueba y con la misma `HOP_CONFIG_FOLDER` que la otra vez:
+
+```bash
+rm -r plugins/misc/hop-mcp-connector
+./hop marketplace install hop-mcp-connector
+ls plugins/misc/hop-mcp-connector/*.jar
+```
+
+Tiene que quedar un solo archivo, `hop-mcp-connector-2.7.2.jar`. Sin borrar antes la carpeta quedarían las dos versiones.
+
+**Paso 11.** Arrancar el servidor en la HP Mini con `servidor.sh arranca` y su dirección, y lanzar `prueba_remota.py` como en el paso 4. La primera línea dice qué conector se usa: `Conector 2.7.2`. Las dos comprobaciones nuevas terminan la sesión de golpe. Anotar las tres vueltas tal como salgan.
+
+**Paso 12.** Es lo que fallaba con la 2.7.1. Desde una conversación con Claude, lanzar `prueba-sinfin.hpl` con `hop_start_execution` y la configuración «HP Mini»; cerrar la ventana de la terminal con la ✕, sin `/exit`; y mirar la página de estado del servidor. El flujo tiene que detenerse en pocos segundos. Al volver, pedir también a `hop_diagnose_execution` la causa del último fallo: ahora debe dar el motivo, no solo la primera línea.
+
+**Paso 13.** Con el mismo flujo en marcha, quitar la red de la HP Mini unos 90 segundos. Mientras tanto, `hop_execution_status` debe decir en `server_silent_seconds` cuánto lleva el servidor sin responder. Al volver la red, el flujo sigue y `hop_stop_execution` lo detiene.
 
 ### Resultados
 
@@ -39,6 +62,7 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | HP Mini, 2 | 14 de 14 | 30 s | 336 MB | nada |
 | HP Mini, 3 | 14 de 14 | 36 s | 339 MB | nada |
 | 2.7.2 en la nube, servidor lento | 16 de 16 | 46 s | — | nada |
+| 2.7.2 publicada, en la nube | 16 de 16 | 56 s | — | nada |
 
 Visto en las tres vueltas, sin que ninguna comprobación fallara:
 
@@ -101,7 +125,9 @@ Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno 
 
 - Avisar a Apache Hop, si se decide: el Marketplace deja la versión anterior al actualizar; el servidor no entiende contraseñas con `ñ`; olvida la orden de parar un workflow que acaba de arrancar; y `Workflow.getStatusDescription` falla cuando aún no hay resultado.
 - Para una versión con cambios de formato: respuestas más cortas en el historial, y poder pedir «hoy» sin calcular milisegundos.
-- Esperar la revisión de [apache/hop#10274](https://github.com/apache/hop/pull/10274) y [apache/hop#10276](https://github.com/apache/hop/pull/10276), y la respuesta a la propuesta para ejecutar flujos, [apache/hop#10277](https://github.com/apache/hop/issues/10277).
+- [apache/hop#10274](https://github.com/apache/hop/pull/10274), leer ejecuciones y logs: revisado por un responsable, que pidió una corrección. Ya está subida; falta que la vuelva a mirar.
+- [apache/hop#10276](https://github.com/apache/hop/pull/10276), cambiar conexiones, servidores y auditorías: puesto al día con lo que Apache Hop fusionó el 27; falta su revisión.
+- [apache/hop#10277](https://github.com/apache/hop/issues/10277), propuesta para ejecutar flujos: sin respuesta todavía.
 
 ## Registro
 
@@ -115,3 +141,4 @@ Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno 
 - 2026-12-27 · equipo local · Servidor de la HP Mini detenido con `servidor.sh para`; Hop queda instalado en los dos equipos. Pasos 2 a 7 hechos. Turno para la nube: paso 8.
 - 2026-12-27 · nube · Paso 8 hecho. Reproducido aquí todo lo anotado, con servidores reales, y corregido en la 2.7.2. 347 pruebas automáticas sin fallos, instalación comprobada en un Hop limpio y la prueba de la HP Mini, 16 de 16 con un servidor lento.
 - 2026-12-27 · nube · 2.7.2 fusionada en `main` con todas las comprobaciones de GitHub en verde, también en Windows. La revisión encontró dos defectos en el cambio, corregidos antes de fusionar.
+- 2026-12-29 · nube · Paso 9 hecho. El primer intento de publicar falló porque el repositorio de Maven rechazó una descarga por exceso de peticiones; repetido, salió bien. Comprobada la versión publicada en un Hop limpio: descarga, sumas, Marketplace, actualización desde la 2.7.1, la prueba de la HP Mini, 16 de 16, y 8 cierres de sesión sin nada en marcha después. Turno para el equipo local: pasos 10 a 13.
