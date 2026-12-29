@@ -12,8 +12,8 @@ Todo se prepara en ramas de [michaaels/hop](https://github.com/michaaels/hop). N
 | 1b. Pedir el estado de un workflow sin resultado | `workflow-status-without-result` | hecho: 2.168 pruebas; el estado del servidor daba un error 500, ahora responde |
 | 1c. Contraseñas con ñ o tildes en Hop Server | `server-login-utf8` | hecho: 2.170 pruebas; `hop run` recibía un 401 con «contraseña», ahora ejecuta |
 | 2. Ejecutar y parar flujos en los motores locales ([apache/hop#10277](https://github.com/apache/hop/issues/10277)) | `mcp-run-scope`, encima de `mcp-read-executions` | hecho: 358 pruebas; ciclo completo en un Hop 2.21 real: falla, se corrige con el MCP y vuelve a ejecutarse bien |
-| 3. Lo mismo en un Hop Server remoto | — | en curso |
-| 4. Probar conexiones y comprobaciones a fondo | — | pendiente |
+| 3. Lo mismo en un Hop Server remoto | `mcp-run-remote`, encima de `mcp-run-scope` | hecho: 2.166 pruebas del motor y 370 del módulo; con servidores 2.21 y 2.20 reales: ciclo completo de arreglo, red cortada 20 s, 16 de 16 cierres y 40 de 40 paradas |
+| 4. Probar conexiones y comprobaciones a fondo | — | en curso |
 | 5. Propuesta escrita de Live Sync | — | pendiente |
 | 6. Guion de publicación y resumen | — | pendiente |
 
@@ -33,8 +33,14 @@ Antes de cada etapa se mira si hay comentarios nuevos en [apache/hop#10274](http
 - Etapa 2: Hop olvida también la parada de un pipeline que se está preparando. Las herramientas guardan esa orden y la repiten al arrancar; no se prepara un arreglo aparte en el motor.
 - Etapa 2: leer la auditoría mientras Hop la escribe fallaba 3 de cada 568 veces. Ahora se vuelve a leer; el arreglo va en esta rama para no alterar la que ya está en revisión.
 
+- Etapa 3: la configuración remota tiene que nombrar la ubicación de auditoría que se lee desde el proyecto. Es el mismo campo que ya usa la interfaz de Hop.
+- Etapa 3: si esa ubicación no enseña la ejecución en 30 segundos, el flujo se para, porque nadie podría saber cómo fue.
+- Etapa 3: si el servidor deja de contestar, se le sigue preguntando hasta 10 minutos. Los motores remotos de Hop se rinden al primer fallo; no se arregla en el motor, pero queda como posible aviso aparte.
+- Etapa 3: Hop guardaba lo que ejecuta un servidor como si lo hubiera lanzado otra ejecución, y no salía en las listas. El arreglo va en esta rama, en un commit propio.
+
 ## Registro
 
 - 2026-12-29 · Plan guardado. Sin comentarios nuevos en Apache Hop ni resultados de la HP Mini.
 - 2026-12-29 · Etapa 1 hecha: tres ramas subidas, con sus textos en inglés. Se pueden fusionar en cualquier orden.
 - 2026-12-29 · Etapa 2 hecha y subida, con su texto en inglés. Es un borrador hasta que se acuerde el permiso en apache/hop#10277.
+- 2026-12-29 · Etapa 3 hecha y subida, con su texto en inglés.
