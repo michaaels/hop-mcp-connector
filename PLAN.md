@@ -14,8 +14,8 @@ Todo se prepara en ramas de [michaaels/hop](https://github.com/michaaels/hop). N
 | 2. Ejecutar y parar flujos en los motores locales ([apache/hop#10277](https://github.com/apache/hop/issues/10277)) | `mcp-run-scope`, encima de `mcp-read-executions` | hecho: 358 pruebas; ciclo completo en un Hop 2.21 real: falla, se corrige con el MCP y vuelve a ejecutarse bien |
 | 3. Lo mismo en un Hop Server remoto | `mcp-run-remote`, encima de `mcp-run-scope` | hecho: 2.166 pruebas del motor y 370 del módulo; con servidores 2.21 y 2.20 reales: ciclo completo de arreglo, red cortada 20 s, 16 de 16 cierres y 40 de 40 paradas |
 | 4. Probar conexiones y comprobaciones a fondo | `mcp-run-checks`, encima de `mcp-run-scope` | hecho: 370 pruebas; probado con PostgreSQL, un Hop Server y un servidor que no contesta, y ninguna contraseña sale en las respuestas ni en el registro |
-| 5. Propuesta escrita de Live Sync | `mcp-drafts`, con los textos | hecho: propuesta en inglés; en la interfaz de Hop 2.21 real se comprobó que hoy se pierden cambios sin avisar cuando un agente toca un archivo abierto |
-| 6. Guion de publicación y resumen | `mcp-drafts`, con el guion y el resumen | hecho: 19 comprobaciones con un GitHub simulado, también cortándolo en cada paso |
+| 5. Propuesta escrita de Live Sync | `mcp-drafts`, con los textos | hecho: propuesta en inglés; 9 pruebas de lo que afirma, todas bien, en la interfaz de Hop 2.21 real: hoy se pierden cambios sin avisar cuando otro toca un archivo abierto |
+| 6. Guion de publicación y resumen | `mcp-drafts`, con el guion y el resumen | hecho: 19 pruebas con un GitHub simulado; las seis ramas que publica, descargadas del fork y compiladas desde cero, pasan 626 comprobaciones de integración y los tres arreglos en un Hop 2.21 real |
 
 Antes de cada etapa se mira si hay comentarios nuevos en [apache/hop#10274](https://github.com/apache/hop/pull/10274), [apache/hop#10276](https://github.com/apache/hop/pull/10276) y apache/hop#10277, y si hay resultados de la HP Mini. Eso va primero.
 
@@ -54,3 +54,4 @@ Antes de cada etapa se mira si hay comentarios nuevos en [apache/hop#10274](http
 - 2026-12-29 · Etapa 3 hecha y subida, con su texto en inglés.
 - 2026-12-29 · Etapas 4 y 5 hechas. La 3 y la 4 se unen sin conflictos en el código, y juntas pasan las pruebas.
 - 2026-12-29 · Etapa 6 hecha. Queda la parte del usuario: elegir qué publicar, contestar en apache/hop#10274 y repetir la prueba de la HP Mini.
+- 2026-12-29 · Comprobado otra vez lo que está en el fork: descargado, compilado desde cero y probado en Hop 2.21, rama por rama. Todo pasa.
