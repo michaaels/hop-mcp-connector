@@ -195,10 +195,14 @@ def componente(tipo, nombre, **propiedades):
 
 def configura(mcp):
     def guarda(tipo, nombre, objeto, servidor=None):
-        argumentos = {"type": tipo, "name": nombre, "object": objeto, "apply": True}
+        argumentos = {"type": tipo, "name": nombre, "object": objeto}
         if servidor:
             argumentos["server"] = servidor
-        mcp.usa("hop_mutate_metadata", argumentos)
+        previa = mcp.usa("hop_mutate_metadata", argumentos)
+        if previa["target_exists"]:
+            # Puede cambiar respecto a la última vez, por ejemplo si el servidor tiene otra dirección
+            argumentos["expected_sha256"] = previa["old_sha256"]
+        mcp.usa("hop_mutate_metadata", dict(argumentos, apply=True))
 
     guarda("server", SERVIDOR, {
         "hostname": args.servidor, "port": str(args.puerto), "username": "cluster",

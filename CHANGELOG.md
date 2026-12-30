@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Offer the newest version in Hop's Marketplace. The repository definition named a version, which Hop keeps from the day that you add the repository: it went on installing that one, and never told that there was a newer one. The version is now only in the catalog, which Hop reads every time. Import `marketplace/hop-marketplace-repo.yaml` once more if you added it before.
+
 ## 2.7.2 - 2026-12-27
 
 Found by running flows from one machine on a Hop server of another one, small and slow.

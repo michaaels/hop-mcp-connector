@@ -2,7 +2,7 @@
 
 Punto de encuentro entre dos sesiones de Claude: la de la **nube** y la del **equipo local**. Quien empieza lee este archivo; quien termina un paso lo actualiza.
 
-**Turno: nube.** Actualizado el 2026-12-27 por la nube. La 2.7.2 está preparada y probada; falta publicarla.
+**Prueba terminada: no le toca a nadie.** Actualizado el 2026-12-30 por la nube. La 2.7.2 pasó en la HP Mini todo lo que se pidió, y no hace falta otra versión. Lo que sigue está en «Después».
 
 ## Reglas
 
@@ -12,9 +12,9 @@ Punto de encuentro entre dos sesiones de Claude: la de la **nube** y la del **eq
 - El equipo local ejecuta y anota. El código del conector lo cambia la nube, donde están todas sus pruebas.
 - **Este repositorio es público.** Aquí no se escriben contraseñas, direcciones de red, nombres de usuario ni rutas personales. Se dice «HP Mini», «Fedora» o «la carpeta de Hop».
 
-## Ahora: prueba con la HP Mini
+## Prueba con la HP Mini
 
-Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Hop Server remoto, lee su auditoría y su log, ayuda a corregir un fallo y no deja nada en marcha al cerrar la sesión. Hasta ahora solo se había probado con servidores del mismo equipo.
+Comprobar en dos equipos de verdad que el conector ejecuta flujos en un Hop Server remoto, lee su auditoría y su log, ayuda a corregir un fallo y no deja nada en marcha al cerrar la sesión. Antes solo se había probado con servidores del mismo equipo.
 
 | Paso | Dónde | Estado |
 | --- | --- | --- |
@@ -26,8 +26,35 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | 6. Salir de Claude con `/exit` y un flujo en marcha, y comprobar que se detiene | local | hecho |
 | 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | hecho |
 | 8. Revisar los resultados y corregir lo que haga falta | nube | hecho: versión 2.7.2 |
-| 9. Publicar la 2.7.2 | nube | pendiente |
-| 10. Actualizar el conector en los equipos y repetir el paso 4, que ahora son 16 comprobaciones | local | pendiente |
+| 9. Publicar la 2.7.2 | nube y usuario | hecho |
+| 10. Fedora: cambiar el conector a la 2.7.2 | local | hecho |
+| 11. Repetir la prueba automática, tres veces: ahora son 16 comprobaciones | local | hecho |
+| 12. Cerrar la ventana de la terminal con un flujo en marcha, y comprobar que se detiene | local | hecho |
+| 13. Cortar la red más de un minuto con un flujo en marcha (opcional) | local | hecho |
+| 14. Revisar los pasos 10 a 13 y corregir lo que haga falta | nube | hecho: guion de prueba y guía |
+
+### Cómo hacer los pasos 10 a 13
+
+Solo el equipo Fedora lleva el conector. La HP Mini no necesita cambios: basta con arrancar el servidor.
+
+**Paso 10.** Con Hop y las demás sesiones de Claude que usen el MCP cerradas, desde la carpeta de Hop de la prueba y con la misma `HOP_CONFIG_FOLDER` que la otra vez:
+
+```bash
+./hop marketplace repo import https://raw.githubusercontent.com/michaaels/hop-mcp-connector/main/marketplace/hop-marketplace-repo.yaml
+rm -r plugins/misc/hop-mcp-connector
+./hop marketplace install hop-mcp-connector
+ls plugins/misc/hop-mcp-connector/*.jar
+```
+
+La primera orden actualiza el catálogo del conector y contesta `Updated repository 'hop-mcp-connector'`. Es necesaria: Hop guarda la versión que había el día en que se dio de alta, y sin ella volvería a instalar la 2.7.1.
+
+Tiene que quedar un solo archivo, `hop-mcp-connector-2.7.2.jar`. Sin borrar antes la carpeta quedarían las dos versiones.
+
+**Paso 11.** Arrancar el servidor en la HP Mini con `servidor.sh arranca` y su dirección, y lanzar `prueba_remota.py` como en el paso 4. La primera línea dice qué conector se usa: `Conector 2.7.2`. Las dos comprobaciones nuevas terminan la sesión de golpe. Anotar las tres vueltas tal como salgan.
+
+**Paso 12.** Es lo que fallaba con la 2.7.1. Desde una conversación con Claude, lanzar `prueba-sinfin.hpl` con `hop_start_execution` y la configuración «HP Mini»; cerrar la ventana de la terminal con la ✕, sin `/exit`; y mirar la página de estado del servidor. El flujo tiene que detenerse en pocos segundos. Al volver, pedir también a `hop_diagnose_execution` la causa del último fallo: ahora debe dar el motivo, no solo la primera línea.
+
+**Paso 13.** Con el mismo flujo en marcha, quitar la red de la HP Mini unos 90 segundos. Mientras tanto, `hop_execution_status` debe decir en `server_silent_seconds` cuánto lleva el servidor sin responder. Al volver la red, el flujo sigue y `hop_stop_execution` lo detiene.
 
 ### Resultados
 
@@ -39,6 +66,17 @@ Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Ho
 | HP Mini, 2 | 14 de 14 | 30 s | 336 MB | nada |
 | HP Mini, 3 | 14 de 14 | 36 s | 339 MB | nada |
 | 2.7.2 en la nube, servidor lento | 16 de 16 | 46 s | — | nada |
+| 2.7.2 publicada, en la nube | 16 de 16 | 56 s | — | nada |
+| 2.7.2 instalada con el paso 10 corregido, en la nube | 16 de 16 | 37 s | 421 MB | nada |
+| HP Mini con la 2.7.2, 1 | 0: no pudo empezar | 2 s | 286 MB | el guion, porque el servidor había cambiado de dirección |
+| HP Mini con la 2.7.2, 2 | 0: no pudo empezar | 2 s | 286 MB | lo mismo |
+| HP Mini con la 2.7.2, 3 | 0: no pudo empezar | 2 s | 286 MB | lo mismo |
+| HP Mini con la 2.7.2, 4 | 16 de 16 | 62 s | 335 MB | nada |
+| HP Mini con la 2.7.2, 5 | 16 de 16 | 41 s | 340 MB | nada |
+| HP Mini con la 2.7.2, 6 | 16 de 16 | 38 s | 348 MB | nada |
+| Guion corregido, en la nube: el servidor cambia de dirección | 16 de 16 | 62 s | — | nada |
+| Guion corregido, en la nube: proyecto vacío | 16 de 16 | 60 s | — | nada |
+| Guion corregido, en la nube: sin cambios | 16 de 16 | 43 s | — | nada |
 
 Visto en las tres vueltas, sin que ninguna comprobación fallara:
 
@@ -75,6 +113,30 @@ Paso 7:
 - El corte quedó muy cerca del minuto en que el conector da la conexión por perdida. No se probó qué pasa al superarlo.
 - `hop_execution_status` no dice que hubo un corte. Tras pararlo, el estado es `stopped`, pero trae también un error `InterruptedException` que puede confundir: fue una parada pedida.
 
+Paso 11, con la 2.7.2:
+
+- **Las tres primeras vueltas fallaron por el guion, no por el conector.** La HP Mini tenía otra dirección, y `prueba_remota.py` intenta cambiar el servidor ya guardado sin enviar `expected_sha256`. El conector lo rechazó con `INVALID_INPUT` y un mensaje claro. Con la misma dirección no pasa, porque no hay cambio. Ya está corregido: el guion pide la vista previa y envía su `old_sha256`.
+- Se cambió solo la dirección con `hop_mutate_metadata`, con vista previa, y se hizo otra serie de tres con el guion sin modificar.
+- Las sesiones terminadas de golpe no dejaron nada en marcha: 6 de 6.
+- El diagnóstico tardó entre 3,1 y 3,3 s en las tres vueltas, mientras las auditorías guardadas pasaban de 102 a 216. Ya no crece.
+- Hop Server sigue registrando el `NullPointerException` de `Workflow.getStatusDescription`: 6 veces en las tres vueltas buenas. Es de Hop y no hizo fallar nada.
+- El reloj de la HP Mini sigue unos 67 s por detrás, y ese equipo no tiene `timedatectl`. La Fedora sí usa la hora de la red.
+
+Paso 12, con la 2.7.2:
+
+- **Primer cierre, con la conversación en pausa: se detuvo.** Claude Code y su MCP habían quedado suspendidos por la terminal, y el flujo seguía en marcha en el servidor. Al cerrar con la ✕ la pestaña de terminal de la aplicación de escritorio, el flujo se detuvo en el mismo segundo, medido desde la Fedora una vez por segundo. La página del servidor lo muestra como `Finished`.
+- **Segundo cierre, con la conversación activa: se detuvo.** Esta vez se cerró con la ✕ la ventana de la aplicación Terminal de la Fedora, sin `/exit`. El flujo llevaba 261 s en marcha, con un límite de 900, y se detuvo en el mismo segundo del cierre, con la misma medida. El usuario también lo vio parado en la página del servidor.
+- El conector que usaba la conversación era el 2.7.2, según `hop_config`.
+- `hop_diagnose_execution` da ya la causa del último fallo de `prueba-carga`: el paso «Leer» y su error de sintaxis, `SELEC` en vez de `SELECT`. Con la 2.7.1 solo daba la primera línea.
+
+Paso 13, con la 2.7.2:
+
+- **Funcionó, con un corte de 96 s** medidos desde la Fedora. No se quitó el cable: un script en la HP Mini apagó y encendió la red con `connmanctl`, sin `sudo`. Antes se apagó la WiFi, porque ese equipo tiene cable y WiFi a la vez y podía responder por la otra. Se manejó con una sesión MCP lanzada por un guion, no desde la conversación.
+- `hop_execution_status` siguió contestando al instante durante el corte, con el estado `running`. `server_silent_seconds` apareció a los pocos segundos y subió con el tiempo real: 8, 21, 33, 47, 61, 74, 87, hasta 98. Al volver la red, desapareció en la misma lectura.
+- El flujo no se paró: generó 293 filas en 147 s, las 2 por segundo que le tocan.
+- `hop_stop_execution` lo detuvo 1 s después de pedirlo. El estado final es `stopped`, sin el `InterruptedException` que salía con la 2.7.1. El registro del servidor confirma la parada.
+- Durante el corte el estado es solo `running`. Quien no mire `server_silent_seconds` no sabrá que es el último estado conocido. Ahora lo dice la guía. En Hop 2.21 no pasa: `get_execution` responde con un error de conexión, no con un estado antiguo.
+
 ## Qué se corrigió en la 2.7.2
 
 | Lo que se vio | Qué hace ahora |
@@ -99,9 +161,14 @@ Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno 
 
 ## Después
 
-- Avisar a Apache Hop, si se decide: el Marketplace deja la versión anterior al actualizar; el servidor no entiende contraseñas con `ñ`; olvida la orden de parar un workflow que acaba de arrancar; y `Workflow.getStatusDescription` falla cuando aún no hay resultado.
-- Para una versión con cambios de formato: respuestas más cortas en el historial, y poder pedir «hoy» sin calcular milisegundos.
-- Esperar la revisión de [apache/hop#10274](https://github.com/apache/hop/pull/10274) y [apache/hop#10276](https://github.com/apache/hop/pull/10276), y la respuesta a la propuesta para ejecutar flujos, [apache/hop#10277](https://github.com/apache/hop/issues/10277).
+El conector se queda en la 2.7.2. Lo nuevo va a Apache Hop 2.21, en ramas de [michaaels/hop](https://github.com/michaaels/hop). Lo publica el usuario, con un guion que pregunta entrega por entrega.
+
+- **Fallos de Hop ya corregidos en esas ramas.** El servidor no entiende contraseñas con `ñ`. Olvida la orden de parar un workflow o un pipeline que está arrancando. `Workflow.getStatusDescription` falla cuando aún no hay resultado, que es el `NullPointerException` de esta prueba. `hop run` espera para siempre si el servidor deja de contestar. Parar un flujo antes de su primera fila puede vaciar la tabla de destino.
+- **Herramientas nuevas para `hop mcp serve`.** Ejecutar y parar flujos, también en otro servidor; probar conexiones; ver y poner todas las opciones de transforms, acciones y conexiones; crear proyectos y entornos; e instalar plugins.
+- El Marketplace dejaba la versión anterior al actualizar. En Hop 2.21 ya está corregido.
+- [apache/hop#10274](https://github.com/apache/hop/pull/10274), leer ejecuciones y logs: revisado por un responsable, que pidió una corrección. Ya está subida; falta que la vuelva a mirar.
+- [apache/hop#10276](https://github.com/apache/hop/pull/10276), cambiar conexiones, servidores y auditorías: puesto al día con lo que Apache Hop fusionó el 27; falta su revisión.
+- [apache/hop#10277](https://github.com/apache/hop/issues/10277), propuesta para ejecutar flujos: sin respuesta todavía.
 
 ## Registro
 
@@ -113,4 +180,13 @@ Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno 
 - 2026-12-26 · equipo local · Paso 6 hecho: al salir con `/exit`, el flujo sin fin se detuvo en la HP Mini. Memoria del servidor, 363 MB, sin swap.
 - 2026-12-26 · equipo local · Paso 7 hecho: el flujo sobrevivió a un corte de red de unos 55 s y se detuvo después con el MCP. Memoria del servidor, 364 MB, sin swap.
 - 2026-12-27 · equipo local · Servidor de la HP Mini detenido con `servidor.sh para`; Hop queda instalado en los dos equipos. Pasos 2 a 7 hechos. Turno para la nube: paso 8.
-- 2026-12-27 · nube · Paso 8 hecho. Reproducido aquí todo lo anotado, con servidores reales, y corregido en la 2.7.2. 345 pruebas automáticas sin fallos, instalación comprobada en un Hop limpio y la prueba de la HP Mini, 16 de 16 con un servidor lento.
+- 2026-12-27 · nube · Paso 8 hecho. Reproducido aquí todo lo anotado, con servidores reales, y corregido en la 2.7.2. 347 pruebas automáticas sin fallos, instalación comprobada en un Hop limpio y la prueba de la HP Mini, 16 de 16 con un servidor lento.
+- 2026-12-27 · nube · 2.7.2 fusionada en `main` con todas las comprobaciones de GitHub en verde, también en Windows. La revisión encontró dos defectos en el cambio, corregidos antes de fusionar.
+- 2026-12-29 · nube · Paso 9 hecho. El primer intento de publicar falló porque el repositorio de Maven rechazó una descarga por exceso de peticiones; repetido, salió bien. Comprobada la versión publicada en un Hop limpio: descarga, sumas, Marketplace, actualización desde la 2.7.1, la prueba de la HP Mini, 16 de 16, y 8 cierres de sesión sin nada en marcha después. Turno para el equipo local: pasos 10 a 13.
+- 2026-12-30 · nube · Ensayados otra vez los pasos 10 y 11 desde la situación en que quedó la Fedora el 26. Tal como estaba escrito, el paso 10 volvía a instalar la 2.7.1, porque Hop guarda la versión del catálogo que se dio de alta. Añadida la orden que lo actualiza. Con ella queda la 2.7.2, y la prueba automática da 16 de 16.
+- 2026-12-29 · equipo local · Paso 10 hecho. La orden de importar contestó `Updated repository` y, tras borrar la carpeta, se instaló la 2.7.2: queda un solo archivo, `hop-mcp-connector-2.7.2.jar`. La HP Mini había cambiado de dirección desde la última vez; el servidor se arrancó en la nueva y responde 401. Memoria inicial, 279 MB.
+- 2026-12-29 · equipo local · Paso 11 hecho. Primera serie: tres fallos del guion por el cambio de dirección de la HP Mini. Segunda serie, con la dirección corregida en el proyecto: 16 de 16 las tres veces, sin swap.
+- 2026-12-29 · equipo local · Paso 12 hecho: dos cierres con la ✕, uno de una pestaña y otro de la ventana de la Terminal, y las dos veces el flujo se detuvo en el mismo segundo. Memoria del servidor, 352 MB, sin swap.
+- 2026-12-29 · equipo local · Paso 13 hecho: el flujo sobrevivió a un corte de red de 96 s, el conector avisó del silencio del servidor y después lo detuvo en 1 s. Memoria del servidor, 355 MB, sin swap.
+- 2026-12-29 · equipo local · Servidor de la HP Mini detenido con `servidor.sh para`. Las otras instalaciones de Hop se quedan como estaban, por decisión del usuario. Turno para la nube.
+- 2026-12-30 · nube · Paso 14 hecho. Repetido aquí el fallo del guion con un servidor que cambia de dirección, y corregido: 16 de 16 así, con un proyecto vacío y sin cambios. La guía explica qué significa el estado durante un corte. Quien ya dio de alta el catálogo del conector tiene que importarlo una vez más; desde entonces Hop encuentra solo las versiones nuevas.

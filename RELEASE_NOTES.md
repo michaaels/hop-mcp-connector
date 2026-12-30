@@ -31,6 +31,15 @@ The [changelog](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/CHANG
 4. For Web, update the server plugin and the plugin used by the agent's `--remote-ui` profile together.
 5. Restart Hop or Tomcat, then reconnect the agent. For Web, use a new link copied from the intended window.
 
+**With Hop's Marketplace**, run these two commands in the Hop installation folder instead of step 3. On Windows, use `hop.bat`:
+
+```sh
+./hop marketplace repo import https://raw.githubusercontent.com/michaaels/hop-mcp-connector/main/marketplace/hop-marketplace-repo.yaml
+./hop marketplace install hop-mcp-connector
+```
+
+Import the repository even if you added it before. Hop keeps the version that it had then, and would install that one again. In Hop GUI, use **Import from URL…** on the **Repositories** tab of the Marketplace.
+
 [Quick start](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/README.md) · [Español](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/README.es.md) · [Security policy](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/SECURITY.md) · [Web connection guide](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/docs/remote-hop-web.md) · [Remote Hop Server guide](https://github.com/michaaels/hop-mcp-connector/blob/v2.7.2/docs/remote-hop-server.md) · [Previous release 2.7.1](https://github.com/michaaels/hop-mcp-connector/releases/tag/v2.7.1)
 
 The release includes the plugin ZIP, CycloneDX SBOMs in JSON and XML, SHA-256 checksums, and GitHub attestations for the ZIP and its SBOM.

@@ -121,7 +121,7 @@ Mientras un flujo se ejecuta, el servidor actualiza la auditoría cada 5 segundo
 
 El flujo sigue en el servidor y el conector sigue preguntando por él:
 
-- `hop_execution_status` dice en `server_silent_seconds` cuántos segundos lleva el servidor sin responder.
+- `hop_execution_status` dice en `server_silent_seconds` cuántos segundos lleva el servidor sin responder. Mientras aparece, el estado es el último que se supo.
 - Una orden de parar se repite hasta que el servidor la recibe. Mientras tanto, el estado es `stopping`.
 - `hop_execute` espera un minuto. Después responde `connection lost` con un `operation_id`: con él, `hop_execution_status` da el resultado cuando vuelve la red y `hop_stop_execution` detiene el flujo.
 

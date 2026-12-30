@@ -125,7 +125,16 @@ See [CHANGELOG.md](../CHANGELOG.md) for the full history, [RELEASE_NOTES.md](../
 
 ## Installation
 
-Build the Marketplace ZIP and CycloneDX SBOM with `mvn -B clean verify`. This development checkout builds `target/hop-mcp-connector-2.7.2.zip`. SBOM files are `target/bom.json` and `target/bom.xml`. Extract the ZIP at the Hop installation root or use the repository/catalog metadata in `marketplace/`. Restart Hop, then run `hop mcp --help`.
+Build the Marketplace ZIP and CycloneDX SBOM with `mvn -B clean verify`. This development checkout builds `target/hop-mcp-connector-2.7.2.zip`. SBOM files are `target/bom.json` and `target/bom.xml`. Extract the ZIP at the Hop installation root, or install the connector from Hop's Marketplace:
+
+```sh
+hop marketplace repo import https://raw.githubusercontent.com/michaaels/hop-mcp-connector/main/marketplace/hop-marketplace-repo.yaml
+hop marketplace install hop-mcp-connector
+```
+
+Restart Hop, then run `hop mcp --help`.
+
+To update, first delete the folder `plugins/misc/hop-mcp-connector`, or the previous version stays there too. Then extract the new ZIP or run the `install` command again. If you added the repository to the Marketplace with version 2.7.2 or earlier, import it once more. Its definition named a version then, and Hop keeps installing that one. The current definition names none, so Hop takes the newest version from the catalog.
 
 Hop runtime libraries (`hop-core`, `hop-engine`, and `hop-ui`) are provided by Hop and are not included in the ZIP. The ZIP includes the project license and notice.
 
@@ -235,7 +244,7 @@ With `server`, `hop_mutate_metadata` writes an execution information location in
 
 For a Remote run configuration, `hop_resolve_configuration` adds a `remote` block: the server, the configuration used there, the audit it writes, the locations of the project that read that audit, the variables without a value, and `problems`, which says what keeps the run from starting (`can_run`) or its audit from being read (`can_read_audit`). A run that cannot start returns `REMOTE_RUN_NOT_READY` with those reasons, before contacting the server.
 
-A remote run sends the definition to the server, follows its state, and copies its log. Its result has a `remote` block with `server_object_id`, `audit_location` and `audit_execution_id`, which `hop_execution_log`, `hop_execution_detail`, `hop_diagnose_execution` and `hop_data_profile` accept. When the run ends, the connector waits up to three seconds for the server to close the audit. A network cut does not affect the run: the connector asks until the server answers, and `server_silent_seconds` says for how long it has not. After 60 seconds of silence `hop_execute` returns `connection lost` with an `operation_id`; the run goes on as an asynchronous operation, with its timeout. On a timeout, a stop or the end of the session, the connector tells the server to stop the run, and repeats it until the server gets it; `REMOTE_RUN_NOT_STOPPED` means that the server answers that it cannot. The end of the session waits at most 10 seconds for that, also when the process ends by a signal, such as the one of a closed terminal; a process that is killed cannot tell the server anything.
+A remote run sends the definition to the server, follows its state, and copies its log. Its result has a `remote` block with `server_object_id`, `audit_location` and `audit_execution_id`, which `hop_execution_log`, `hop_execution_detail`, `hop_diagnose_execution` and `hop_data_profile` accept. When the run ends, the connector waits up to three seconds for the server to close the audit. A network cut does not affect the run: the connector asks until the server answers, and `server_silent_seconds` says for how long it has not. The `state` is then the last one that it got. After 60 seconds of silence `hop_execute` returns `connection lost` with an `operation_id`; the run goes on as an asynchronous operation, with its timeout. On a timeout, a stop or the end of the session, the connector tells the server to stop the run, and repeats it until the server gets it; `REMOTE_RUN_NOT_STOPPED` means that the server answers that it cannot. The end of the session waits at most 10 seconds for that, also when the process ends by a signal, such as the one of a closed terminal; a process that is killed cannot tell the server anything.
 
 Requests to a server have a time limit that covers the whole answer: 20 seconds for its state and its metadata, and two minutes to read an audit through Hop's own client. Failures to reach a server return `HOP_SERVER_REFUSED`, `HOP_SERVER_TIMEOUT`, `HOP_SERVER_UNREACHABLE`, `HOP_SERVER_HOST_UNKNOWN`, `HOP_SERVER_DISCONNECTED`, `HOP_SERVER_UNAUTHORIZED`, `HOP_SERVER_TLS`, `HOP_SERVER_NOT_FOUND` or `HOP_SERVER_ERROR`, each with what to check and without the address. `REMOTE_RUN_REJECTED` carries the error of the component that kept the run from starting, such as a database connection, and what to change when it is known. A Hop server cannot read a user or a password with characters outside ASCII, such as `ñ`; `HOP_SERVER_UNAUTHORIZED` says so when that is the case.
 
