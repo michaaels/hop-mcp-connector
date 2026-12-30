@@ -2,7 +2,7 @@
 
 Punto de encuentro entre dos sesiones de Claude: la de la **nube** y la del **equipo local**. Quien empieza lee este archivo; quien termina un paso lo actualiza.
 
-**Turno: equipo local.** Actualizado el 2026-12-30 por la nube. La 2.7.2 está publicada y comprobada; siguen los pasos 10 a 13. El paso 10 ha cambiado: ahora actualiza antes el catálogo.
+**Turno: nube.** Actualizado el 2026-12-29 por el equipo local. Pasos 10 a 13 hechos con la 2.7.2. Para corregir: `prueba_remota.py` falla si el servidor cambia de dirección (ver las notas del paso 11).
 
 ## Reglas
 
@@ -181,3 +181,4 @@ Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno 
 - 2026-12-29 · equipo local · Paso 11 hecho. Primera serie: tres fallos del guion por el cambio de dirección de la HP Mini. Segunda serie, con la dirección corregida en el proyecto: 16 de 16 las tres veces, sin swap.
 - 2026-12-29 · equipo local · Paso 12 hecho: dos cierres con la ✕, uno de una pestaña y otro de la ventana de la Terminal, y las dos veces el flujo se detuvo en el mismo segundo. Memoria del servidor, 352 MB, sin swap.
 - 2026-12-29 · equipo local · Paso 13 hecho: el flujo sobrevivió a un corte de red de 96 s, el conector avisó del silencio del servidor y después lo detuvo en 1 s. Memoria del servidor, 355 MB, sin swap.
+- 2026-12-29 · equipo local · Servidor de la HP Mini detenido con `servidor.sh para`. Las otras instalaciones de Hop se quedan como estaban, por decisión del usuario. Turno para la nube.
