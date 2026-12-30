@@ -28,7 +28,7 @@ Comprobar en dos equipos de verdad que el conector ejecuta flujos en un Hop Serv
 | 8. Revisar los resultados y corregir lo que haga falta | nube | hecho: versión 2.7.2 |
 | 9. Publicar la 2.7.2 | nube y usuario | hecho |
 | 10. Fedora: cambiar el conector a la 2.7.2 | local | hecho |
-| 11. Repetir la prueba automática, tres veces: ahora son 16 comprobaciones | local | pendiente |
+| 11. Repetir la prueba automática, tres veces: ahora son 16 comprobaciones | local | hecho |
 | 12. Cerrar la ventana de la terminal con un flujo en marcha, y comprobar que se detiene | local | pendiente |
 | 13. Cortar la red más de un minuto con un flujo en marcha (opcional) | local | pendiente |
 
@@ -67,6 +67,12 @@ Tiene que quedar un solo archivo, `hop-mcp-connector-2.7.2.jar`. Sin borrar ante
 | 2.7.2 en la nube, servidor lento | 16 de 16 | 46 s | — | nada |
 | 2.7.2 publicada, en la nube | 16 de 16 | 56 s | — | nada |
 | 2.7.2 instalada con el paso 10 corregido, en la nube | 16 de 16 | 37 s | 421 MB | nada |
+| HP Mini con la 2.7.2, 1 | 0: no pudo empezar | 2 s | 286 MB | el guion, porque el servidor había cambiado de dirección |
+| HP Mini con la 2.7.2, 2 | 0: no pudo empezar | 2 s | 286 MB | lo mismo |
+| HP Mini con la 2.7.2, 3 | 0: no pudo empezar | 2 s | 286 MB | lo mismo |
+| HP Mini con la 2.7.2, 4 | 16 de 16 | 62 s | 335 MB | nada |
+| HP Mini con la 2.7.2, 5 | 16 de 16 | 41 s | 340 MB | nada |
+| HP Mini con la 2.7.2, 6 | 16 de 16 | 38 s | 348 MB | nada |
 
 Visto en las tres vueltas, sin que ninguna comprobación fallara:
 
@@ -102,6 +108,15 @@ Paso 7:
 - Al volver la red, `hop_execution_status` y el historial seguían dando `running`, y `hop_stop_execution` lo detuvo en el servidor en menos de 7 s.
 - El corte quedó muy cerca del minuto en que el conector da la conexión por perdida. No se probó qué pasa al superarlo.
 - `hop_execution_status` no dice que hubo un corte. Tras pararlo, el estado es `stopped`, pero trae también un error `InterruptedException` que puede confundir: fue una parada pedida.
+
+Paso 11, con la 2.7.2:
+
+- **Las tres primeras vueltas fallaron por el guion, no por el conector.** La HP Mini tenía otra dirección, y `prueba_remota.py` intenta cambiar el servidor ya guardado sin enviar `expected_sha256`. El conector lo rechazó con `INVALID_INPUT` y un mensaje claro. Con la misma dirección no pasa, porque no hay cambio. Falta que el guion pida la vista previa y envíe su `old_sha256`.
+- Se cambió solo la dirección con `hop_mutate_metadata`, con vista previa, y se hizo otra serie de tres con el guion sin modificar.
+- Las sesiones terminadas de golpe no dejaron nada en marcha: 6 de 6.
+- El diagnóstico tardó entre 3,1 y 3,3 s en las tres vueltas, mientras las auditorías guardadas pasaban de 102 a 216. Ya no crece.
+- Hop Server sigue registrando el `NullPointerException` de `Workflow.getStatusDescription`: 6 veces en las tres vueltas buenas. Es de Hop y no hizo fallar nada.
+- El reloj de la HP Mini sigue unos 67 s por detrás, y ese equipo no tiene `timedatectl`. La Fedora sí usa la hora de la red.
 
 ## Qué se corrigió en la 2.7.2
 
@@ -148,3 +163,4 @@ Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno 
 - 2026-12-29 · nube · Paso 9 hecho. El primer intento de publicar falló porque el repositorio de Maven rechazó una descarga por exceso de peticiones; repetido, salió bien. Comprobada la versión publicada en un Hop limpio: descarga, sumas, Marketplace, actualización desde la 2.7.1, la prueba de la HP Mini, 16 de 16, y 8 cierres de sesión sin nada en marcha después. Turno para el equipo local: pasos 10 a 13.
 - 2026-12-30 · nube · Ensayados otra vez los pasos 10 y 11 desde la situación en que quedó la Fedora el 26. Tal como estaba escrito, el paso 10 volvía a instalar la 2.7.1, porque Hop guarda la versión del catálogo que se dio de alta. Añadida la orden que lo actualiza. Con ella queda la 2.7.2, y la prueba automática da 16 de 16.
 - 2026-12-29 · equipo local · Paso 10 hecho. La orden de importar contestó `Updated repository` y, tras borrar la carpeta, se instaló la 2.7.2: queda un solo archivo, `hop-mcp-connector-2.7.2.jar`. La HP Mini había cambiado de dirección desde la última vez; el servidor se arrancó en la nueva y responde 401. Memoria inicial, 279 MB.
+- 2026-12-29 · equipo local · Paso 11 hecho. Primera serie: tres fallos del guion por el cambio de dirección de la HP Mini. Segunda serie, con la dirección corregida en el proyecto: 16 de 16 las tres veces, sin swap.
