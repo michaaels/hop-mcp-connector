@@ -2,7 +2,7 @@
 
 Punto de encuentro entre dos sesiones de Claude: la de la **nube** y la del **equipo local**. Quien empieza lee este archivo; quien termina un paso lo actualiza.
 
-**Turno: equipo local.** Actualizado el 2026-12-29 por la nube. La 2.7.2 está publicada y comprobada; siguen los pasos 10 a 13.
+**Turno: equipo local.** Actualizado el 2026-12-30 por la nube. La 2.7.2 está publicada y comprobada; siguen los pasos 10 a 13. El paso 10 ha cambiado: ahora actualiza antes el catálogo.
 
 ## Reglas
 
@@ -14,7 +14,7 @@ Punto de encuentro entre dos sesiones de Claude: la de la **nube** y la del **eq
 
 ## Ahora: prueba con la HP Mini
 
-Comprobar en dos equipos de verdad que el conector 2.7.1 ejecuta flujos en un Hop Server remoto, lee su auditoría y su log, ayuda a corregir un fallo y no deja nada en marcha al cerrar la sesión. Hasta ahora solo se había probado con servidores del mismo equipo.
+Comprobar en dos equipos de verdad que el conector ejecuta flujos en un Hop Server remoto, lee su auditoría y su log, ayuda a corregir un fallo y no deja nada en marcha al cerrar la sesión. Hasta ahora solo se había probado con servidores del mismo equipo.
 
 | Paso | Dónde | Estado |
 | --- | --- | --- |
@@ -39,10 +39,13 @@ Solo el equipo Fedora lleva el conector. La HP Mini no necesita cambios: basta c
 **Paso 10.** Con Hop y las demás sesiones de Claude que usen el MCP cerradas, desde la carpeta de Hop de la prueba y con la misma `HOP_CONFIG_FOLDER` que la otra vez:
 
 ```bash
+./hop marketplace repo import https://raw.githubusercontent.com/michaaels/hop-mcp-connector/main/marketplace/hop-marketplace-repo.yaml
 rm -r plugins/misc/hop-mcp-connector
 ./hop marketplace install hop-mcp-connector
 ls plugins/misc/hop-mcp-connector/*.jar
 ```
+
+La primera orden actualiza el catálogo del conector y contesta `Updated repository 'hop-mcp-connector'`. Es necesaria: Hop guarda la versión que había el día en que se dio de alta, y sin ella volvería a instalar la 2.7.1.
 
 Tiene que quedar un solo archivo, `hop-mcp-connector-2.7.2.jar`. Sin borrar antes la carpeta quedarían las dos versiones.
 
@@ -63,6 +66,7 @@ Tiene que quedar un solo archivo, `hop-mcp-connector-2.7.2.jar`. Sin borrar ante
 | HP Mini, 3 | 14 de 14 | 36 s | 339 MB | nada |
 | 2.7.2 en la nube, servidor lento | 16 de 16 | 46 s | — | nada |
 | 2.7.2 publicada, en la nube | 16 de 16 | 56 s | — | nada |
+| 2.7.2 instalada con el paso 10 corregido, en la nube | 16 de 16 | 37 s | 421 MB | nada |
 
 Visto en las tres vueltas, sin que ninguna comprobación fallara:
 
@@ -142,3 +146,4 @@ Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno 
 - 2026-12-27 · nube · Paso 8 hecho. Reproducido aquí todo lo anotado, con servidores reales, y corregido en la 2.7.2. 347 pruebas automáticas sin fallos, instalación comprobada en un Hop limpio y la prueba de la HP Mini, 16 de 16 con un servidor lento.
 - 2026-12-27 · nube · 2.7.2 fusionada en `main` con todas las comprobaciones de GitHub en verde, también en Windows. La revisión encontró dos defectos en el cambio, corregidos antes de fusionar.
 - 2026-12-29 · nube · Paso 9 hecho. El primer intento de publicar falló porque el repositorio de Maven rechazó una descarga por exceso de peticiones; repetido, salió bien. Comprobada la versión publicada en un Hop limpio: descarga, sumas, Marketplace, actualización desde la 2.7.1, la prueba de la HP Mini, 16 de 16, y 8 cierres de sesión sin nada en marcha después. Turno para el equipo local: pasos 10 a 13.
+- 2026-12-30 · nube · Ensayados otra vez los pasos 10 y 11 desde la situación en que quedó la Fedora el 26. Tal como estaba escrito, el paso 10 volvía a instalar la 2.7.1, porque Hop guarda la versión del catálogo que se dio de alta. Añadida la orden que lo actualiza. Con ella queda la 2.7.2, y la prueba automática da 16 de 16.
