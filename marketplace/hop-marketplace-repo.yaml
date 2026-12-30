@@ -12,10 +12,11 @@ urlTemplate: https://github.com/michaaels/hop-mcp-connector/releases/download/v$
 groupIdFilter: io.github.michaaels
 homepage: https://github.com/michaaels/hop-mcp-connector
 description: Independent community MCP plugin for Apache Hop, distributed through GitHub Releases.
+# No version here. Hop keeps this file when somebody imports it, and would go on installing the
+# version that it names, also after a newer release. The catalog above has the version.
 plugins:
   - groupId: io.github.michaaels
     artifactId: hop-mcp-connector
-    version: "2.7.2"
     minHopVersion: "2.20.0"
     maxHopVersion: "2.20.999"
     name: MCP Connector for Apache Hop

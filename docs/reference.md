@@ -125,7 +125,16 @@ See [CHANGELOG.md](../CHANGELOG.md) for the full history, [RELEASE_NOTES.md](../
 
 ## Installation
 
-Build the Marketplace ZIP and CycloneDX SBOM with `mvn -B clean verify`. This development checkout builds `target/hop-mcp-connector-2.7.2.zip`. SBOM files are `target/bom.json` and `target/bom.xml`. Extract the ZIP at the Hop installation root or use the repository/catalog metadata in `marketplace/`. Restart Hop, then run `hop mcp --help`.
+Build the Marketplace ZIP and CycloneDX SBOM with `mvn -B clean verify`. This development checkout builds `target/hop-mcp-connector-2.7.2.zip`. SBOM files are `target/bom.json` and `target/bom.xml`. Extract the ZIP at the Hop installation root, or install the connector from Hop's Marketplace:
+
+```sh
+hop marketplace repo import https://raw.githubusercontent.com/michaaels/hop-mcp-connector/main/marketplace/hop-marketplace-repo.yaml
+hop marketplace install hop-mcp-connector
+```
+
+Restart Hop, then run `hop mcp --help`.
+
+To update, first delete the folder `plugins/misc/hop-mcp-connector`, or the previous version stays there too. Then extract the new ZIP or run the `install` command again. If you added the repository to the Marketplace with version 2.7.2 or earlier, import it once more. Its definition named a version then, and Hop keeps installing that one. The current definition names none, so Hop takes the newest version from the catalog.
 
 Hop runtime libraries (`hop-core`, `hop-engine`, and `hop-ui`) are provided by Hop and are not included in the ZIP. The ZIP includes the project license and notice.
 
