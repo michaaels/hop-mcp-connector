@@ -27,7 +27,7 @@ Comprobar en dos equipos de verdad que el conector ejecuta flujos en un Hop Serv
 | 7. Cortar la red de la HP Mini 20 segundos con un flujo en marcha (opcional) | local | hecho |
 | 8. Revisar los resultados y corregir lo que haga falta | nube | hecho: versión 2.7.2 |
 | 9. Publicar la 2.7.2 | nube y usuario | hecho |
-| 10. Fedora: cambiar el conector a la 2.7.2 | local | pendiente |
+| 10. Fedora: cambiar el conector a la 2.7.2 | local | hecho |
 | 11. Repetir la prueba automática, tres veces: ahora son 16 comprobaciones | local | pendiente |
 | 12. Cerrar la ventana de la terminal con un flujo en marcha, y comprobar que se detiene | local | pendiente |
 | 13. Cortar la red más de un minuto con un flujo en marcha (opcional) | local | pendiente |
@@ -147,3 +147,4 @@ Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno 
 - 2026-12-27 · nube · 2.7.2 fusionada en `main` con todas las comprobaciones de GitHub en verde, también en Windows. La revisión encontró dos defectos en el cambio, corregidos antes de fusionar.
 - 2026-12-29 · nube · Paso 9 hecho. El primer intento de publicar falló porque el repositorio de Maven rechazó una descarga por exceso de peticiones; repetido, salió bien. Comprobada la versión publicada en un Hop limpio: descarga, sumas, Marketplace, actualización desde la 2.7.1, la prueba de la HP Mini, 16 de 16, y 8 cierres de sesión sin nada en marcha después. Turno para el equipo local: pasos 10 a 13.
 - 2026-12-30 · nube · Ensayados otra vez los pasos 10 y 11 desde la situación en que quedó la Fedora el 26. Tal como estaba escrito, el paso 10 volvía a instalar la 2.7.1, porque Hop guarda la versión del catálogo que se dio de alta. Añadida la orden que lo actualiza. Con ella queda la 2.7.2, y la prueba automática da 16 de 16.
+- 2026-12-29 · equipo local · Paso 10 hecho. La orden de importar contestó `Updated repository` y, tras borrar la carpeta, se instaló la 2.7.2: queda un solo archivo, `hop-mcp-connector-2.7.2.jar`. La HP Mini había cambiado de dirección desde la última vez; el servidor se arrancó en la nueva y responde 401. Memoria inicial, 279 MB.
