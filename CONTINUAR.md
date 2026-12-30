@@ -118,6 +118,10 @@ Paso 11, con la 2.7.2:
 - Hop Server sigue registrando el `NullPointerException` de `Workflow.getStatusDescription`: 6 veces en las tres vueltas buenas. Es de Hop y no hizo fallar nada.
 - El reloj de la HP Mini sigue unos 67 s por detrás, y ese equipo no tiene `timedatectl`. La Fedora sí usa la hora de la red.
 
+Paso 12, con la 2.7.2:
+
+- **Primer cierre, con la conversación en pausa: se detuvo.** Claude Code y su MCP habían quedado suspendidos por la terminal, y el flujo seguía en marcha en el servidor. Al cerrar con la ✕ la pestaña de terminal de la aplicación de escritorio, el flujo se detuvo en el mismo segundo, medido desde la Fedora una vez por segundo. La página del servidor lo muestra como `Finished`.
+
 ## Qué se corrigió en la 2.7.2
 
 | Lo que se vio | Qué hace ahora |
