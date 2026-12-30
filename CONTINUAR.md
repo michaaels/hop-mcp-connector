@@ -30,7 +30,7 @@ Comprobar en dos equipos de verdad que el conector ejecuta flujos en un Hop Serv
 | 10. Fedora: cambiar el conector a la 2.7.2 | local | hecho |
 | 11. Repetir la prueba automática, tres veces: ahora son 16 comprobaciones | local | hecho |
 | 12. Cerrar la ventana de la terminal con un flujo en marcha, y comprobar que se detiene | local | hecho |
-| 13. Cortar la red más de un minuto con un flujo en marcha (opcional) | local | pendiente |
+| 13. Cortar la red más de un minuto con un flujo en marcha (opcional) | local | hecho |
 
 ### Cómo hacer los pasos 10 a 13
 
@@ -125,6 +125,14 @@ Paso 12, con la 2.7.2:
 - El conector que usaba la conversación era el 2.7.2, según `hop_config`.
 - `hop_diagnose_execution` da ya la causa del último fallo de `prueba-carga`: el paso «Leer» y su error de sintaxis, `SELEC` en vez de `SELECT`. Con la 2.7.1 solo daba la primera línea.
 
+Paso 13, con la 2.7.2:
+
+- **Funcionó, con un corte de 96 s** medidos desde la Fedora. No se quitó el cable: un script en la HP Mini apagó y encendió la red con `connmanctl`, sin `sudo`. Antes se apagó la WiFi, porque ese equipo tiene cable y WiFi a la vez y podía responder por la otra. Se manejó con una sesión MCP lanzada por un guion, no desde la conversación.
+- `hop_execution_status` siguió contestando al instante durante el corte, con el estado `running`. `server_silent_seconds` apareció a los pocos segundos y subió con el tiempo real: 8, 21, 33, 47, 61, 74, 87, hasta 98. Al volver la red, desapareció en la misma lectura.
+- El flujo no se paró: generó 293 filas en 147 s, las 2 por segundo que le tocan.
+- `hop_stop_execution` lo detuvo 1 s después de pedirlo. El estado final es `stopped`, sin el `InterruptedException` que salía con la 2.7.1. El registro del servidor confirma la parada.
+- Una duda para la nube: durante el corte el estado es solo `running`. Quien no mire `server_silent_seconds` no sabrá que es el último estado conocido.
+
 ## Qué se corrigió en la 2.7.2
 
 | Lo que se vio | Qué hace ahora |
@@ -172,3 +180,4 @@ Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno 
 - 2026-12-29 · equipo local · Paso 10 hecho. La orden de importar contestó `Updated repository` y, tras borrar la carpeta, se instaló la 2.7.2: queda un solo archivo, `hop-mcp-connector-2.7.2.jar`. La HP Mini había cambiado de dirección desde la última vez; el servidor se arrancó en la nueva y responde 401. Memoria inicial, 279 MB.
 - 2026-12-29 · equipo local · Paso 11 hecho. Primera serie: tres fallos del guion por el cambio de dirección de la HP Mini. Segunda serie, con la dirección corregida en el proyecto: 16 de 16 las tres veces, sin swap.
 - 2026-12-29 · equipo local · Paso 12 hecho: dos cierres con la ✕, uno de una pestaña y otro de la ventana de la Terminal, y las dos veces el flujo se detuvo en el mismo segundo. Memoria del servidor, 352 MB, sin swap.
+- 2026-12-29 · equipo local · Paso 13 hecho: el flujo sobrevivió a un corte de red de 96 s, el conector avisó del silencio del servidor y después lo detuvo en 1 s. Memoria del servidor, 355 MB, sin swap.
