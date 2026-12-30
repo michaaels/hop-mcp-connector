@@ -29,7 +29,7 @@ Comprobar en dos equipos de verdad que el conector ejecuta flujos en un Hop Serv
 | 9. Publicar la 2.7.2 | nube y usuario | hecho |
 | 10. Fedora: cambiar el conector a la 2.7.2 | local | hecho |
 | 11. Repetir la prueba automática, tres veces: ahora son 16 comprobaciones | local | hecho |
-| 12. Cerrar la ventana de la terminal con un flujo en marcha, y comprobar que se detiene | local | pendiente |
+| 12. Cerrar la ventana de la terminal con un flujo en marcha, y comprobar que se detiene | local | hecho |
 | 13. Cortar la red más de un minuto con un flujo en marcha (opcional) | local | pendiente |
 
 ### Cómo hacer los pasos 10 a 13
@@ -121,6 +121,9 @@ Paso 11, con la 2.7.2:
 Paso 12, con la 2.7.2:
 
 - **Primer cierre, con la conversación en pausa: se detuvo.** Claude Code y su MCP habían quedado suspendidos por la terminal, y el flujo seguía en marcha en el servidor. Al cerrar con la ✕ la pestaña de terminal de la aplicación de escritorio, el flujo se detuvo en el mismo segundo, medido desde la Fedora una vez por segundo. La página del servidor lo muestra como `Finished`.
+- **Segundo cierre, con la conversación activa: se detuvo.** Esta vez se cerró con la ✕ la ventana de la aplicación Terminal de la Fedora, sin `/exit`. El flujo llevaba 261 s en marcha, con un límite de 900, y se detuvo en el mismo segundo del cierre, con la misma medida. El usuario también lo vio parado en la página del servidor.
+- El conector que usaba la conversación era el 2.7.2, según `hop_config`.
+- `hop_diagnose_execution` da ya la causa del último fallo de `prueba-carga`: el paso «Leer» y su error de sintaxis, `SELEC` en vez de `SELECT`. Con la 2.7.1 solo daba la primera línea.
 
 ## Qué se corrigió en la 2.7.2
 
@@ -168,3 +171,4 @@ Los relojes de los dos equipos difieren en 65 s. `timedatectl` dice en cada uno 
 - 2026-12-30 · nube · Ensayados otra vez los pasos 10 y 11 desde la situación en que quedó la Fedora el 26. Tal como estaba escrito, el paso 10 volvía a instalar la 2.7.1, porque Hop guarda la versión del catálogo que se dio de alta. Añadida la orden que lo actualiza. Con ella queda la 2.7.2, y la prueba automática da 16 de 16.
 - 2026-12-29 · equipo local · Paso 10 hecho. La orden de importar contestó `Updated repository` y, tras borrar la carpeta, se instaló la 2.7.2: queda un solo archivo, `hop-mcp-connector-2.7.2.jar`. La HP Mini había cambiado de dirección desde la última vez; el servidor se arrancó en la nueva y responde 401. Memoria inicial, 279 MB.
 - 2026-12-29 · equipo local · Paso 11 hecho. Primera serie: tres fallos del guion por el cambio de dirección de la HP Mini. Segunda serie, con la dirección corregida en el proyecto: 16 de 16 las tres veces, sin swap.
+- 2026-12-29 · equipo local · Paso 12 hecho: dos cierres con la ✕, uno de una pestaña y otro de la ventana de la Terminal, y las dos veces el flujo se detuvo en el mismo segundo. Memoria del servidor, 352 MB, sin swap.
